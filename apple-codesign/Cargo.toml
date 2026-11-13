@@ -107,6 +107,10 @@ version = "0.20.0"
 [target.'cfg(unix)'.dependencies]
 flate2 = "1.1.9"
 
+[target.'cfg(unix)'.dependencies.apple-bom]
+path = "../apple-bom"
+version = "0.3.0"
+
 [target.'cfg(unix)'.dependencies.cpio-archive]
 path = "../cpio-archive"
 version = "0.10.0"

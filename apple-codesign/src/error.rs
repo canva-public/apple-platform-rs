@@ -98,6 +98,10 @@ pub enum AppleCodesignError {
     #[error("cpio archive error: {0}")]
     Cpio(#[from] cpio_archive::Error),
 
+    #[cfg(unix)]
+    #[error("Apple BOM error: {0}")]
+    Bom(#[from] apple_bom::Error),
+
     #[error("unable to locate __TEXT segment")]
     MissingText,
 

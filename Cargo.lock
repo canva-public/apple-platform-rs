@@ -187,6 +187,7 @@ version = "0.29.0"
 dependencies = [
  "anyhow",
  "app-store-connect",
+ "apple-bom",
  "apple-bundles",
  "apple-flat-package",
  "apple-xar",

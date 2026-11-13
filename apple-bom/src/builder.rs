@@ -124,6 +124,14 @@ impl BomBuilder {
         self.default_gid = gid;
     }
 
+    /// Set the owner and group of all entries already added to the BOM.
+    pub fn set_ownership(&mut self, uid: u32, gid: u32) {
+        for path in self.paths.values_mut() {
+            path.set_user_id(uid);
+            path.set_group_id(gid);
+        }
+    }
+
     /// Set the default modified time.
     pub fn default_mtime(&mut self, mtime: DateTime<Utc>) {
         self.default_mtime = mtime;

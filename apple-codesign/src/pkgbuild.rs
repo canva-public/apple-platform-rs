@@ -21,7 +21,7 @@ impl Pkgbuild {
         self.create_payload(build_dir.path())?;
         self.create_scripts(build_dir.path())?;
         self.create_package_info(build_dir.path())?;
-        // TODO: Populate Bom and PackageInfo, then assemble package_output_path as XAR.
+        // TODO: Populate PackageInfo, then assemble package_output_path as XAR.
         // Until then, keep successful builds for inspection.
         let build_dir = build_dir.keep();
         println!("Package build files: {}", build_dir.display());
@@ -29,7 +29,11 @@ impl Pkgbuild {
     }
 
     fn create_bom(&self, build_dir: &Path) -> Result<()> {
-        File::create(build_dir.join("Bom"))?;
+        let mut bom = apple_bom::builder::BomBuilder::default();
+        bom.add_directory(&self.root)?;
+        // Match the ownership normalization used when creating Payload.
+        bom.set_ownership(0, 0);
+        fs::write(build_dir.join("Bom"), bom.build_bom()?)?;
         Ok(())
     }
 
