@@ -151,6 +151,8 @@ pub use notarization::*;
 pub mod plist_der;
 mod policy;
 pub use policy::*;
+pub mod pkgbuild;
+pub use pkgbuild::*;
 mod reader;
 pub use reader::*;
 pub mod remote_signing;

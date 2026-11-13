@@ -947,6 +947,32 @@ impl CliCommand for PrintSignatureInfo {
     }
 }
 
+#[derive(Parser)]
+struct Pkgbuild {
+    #[arg(long = "root")]
+    root: PathBuf,
+    #[arg(long = "identifier")]
+    identifier: String,
+    #[arg(long = "version")]
+    version: String,
+    #[arg(long = "scripts")]
+    scripts: Option<PathBuf>,
+    package_output_path: PathBuf,
+}
+
+impl CliCommand for Pkgbuild {
+    fn run(&self, _context: &Context) -> Result<(), AppleCodesignError> {
+        crate::Pkgbuild {
+            root: self.root.clone(),
+            identifier: self.identifier.clone(),
+            version: self.version.clone(),
+            scripts: self.scripts.clone(),
+            package_output_path: self.package_output_path.clone(),
+        }
+        .run()
+    }
+}
+
 #[derive(Args)]
 #[group(required = true, multiple = false)]
 struct SessionJoinString {
@@ -2132,6 +2158,9 @@ enum Subcommands {
     /// Print signature information for a filesystem path
     PrintSignatureInfo(PrintSignatureInfo),
 
+    /// Equivalent to macOS pkgbuild
+    Pkgbuild(Pkgbuild),
+
     /// Create signatures initiated from a remote signing operation
     RemoteSign(RemoteSign),
 
@@ -2413,6 +2442,7 @@ impl Subcommands {
             #[cfg(feature = "notarize")]
             Subcommands::NotaryWait(c) => c,
             Subcommands::ParseCodeSigningRequirement(c) => c,
+            Subcommands::Pkgbuild(c) => c,
             Subcommands::PrintSignatureInfo(c) => c,
             Subcommands::RemoteSign(c) => c,
             Subcommands::Sign(c) => c,

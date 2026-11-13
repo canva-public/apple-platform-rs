@@ -200,6 +200,7 @@ dependencies = [
  "bytes",
  "chrono",
  "clap",
+ "cpio-archive",
  "cryptographic-message-syntax",
  "cryptoki",
  "der 0.7.10",
