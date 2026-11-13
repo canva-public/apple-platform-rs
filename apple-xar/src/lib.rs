@@ -9,6 +9,7 @@ pub mod reader;
 #[cfg(feature = "signing")]
 pub mod signing;
 pub mod table_of_contents;
+pub mod writer;
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
