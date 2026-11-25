@@ -138,13 +138,13 @@
 use {
     crate::{
         error::Error,
-        path::{BomPath, BomPathType},
+        path::{BomFileInfo, BomFileTypeData, BomPath, BomPathType},
     },
     scroll::{IOwrite, Pread, Pwrite, SizeWith},
     std::{
         borrow::Cow,
         collections::HashMap,
-        ffi::CStr,
+        ffi::{CStr, CString},
         io::{Cursor, Write},
     },
 };
@@ -710,6 +710,103 @@ bitflags::bitflags! {
     }
 }
 
+#[derive(Clone, Default, Debug)]
+pub enum BlockFileTypeData<'a> {
+    #[default]
+    Directory,
+    File {
+        /// CRC32 checksum (see [crate::cksum]).
+        /// Files may not have this set, because Apple allows creating path-only BOMs from a file
+        /// list. Then we don't have a checksum.
+        checksum: Option<u32>,
+    },
+    Symlink {
+        /// CRC32 checksum (see [crate::cksum])
+        checksum: u32,
+
+        /// Length of link name.
+        ///
+        /// May be non-0 for non-link path records.
+        ///
+        /// Includes NULL terminator.
+        link_name_length: u32,
+
+        /// Link path name.
+        link_name: Cow<'a, CStr>,
+    },
+    Device {
+        device_number: u32,
+    },
+}
+
+impl<'a> From<BomFileTypeData> for BlockFileTypeData<'a> {
+    fn from(type_data: BomFileTypeData) -> Self {
+        match type_data {
+            BomFileTypeData::Directory => Self::Directory,
+            BomFileTypeData::File { crc32 } => Self::File { checksum: crc32 },
+            BomFileTypeData::Symlink { crc32, link_name } => {
+                let link_name =
+                    CString::new(link_name.clone()).expect("string should not contain a NUL byte");
+                let link_name_length = link_name.as_bytes_with_nul().len() as u32;
+                let link_name: Cow<'_, CStr> = Cow::Owned(link_name);
+                Self::Symlink {
+                    checksum: crc32,
+                    link_name_length,
+                    link_name,
+                }
+            }
+            BomFileTypeData::Device { device_number } => Self::Device { device_number },
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct BlockFileInfo<'a> {
+    /// File mode.
+    pub mode: u16,
+
+    /// UID of owner.
+    pub user: u32,
+
+    /// GID of owner.
+    pub group: u32,
+
+    /// Modified time in seconds since UNIX epoch.
+    pub mtime: u32,
+
+    /// Size in bytes.
+    pub size: u32,
+
+    /// Not entirely sure what this does, we've always seen it as `1`
+    /// An Apple error message when not `1` indicated that this is a version.
+    pub type_specific_version: u8,
+
+    /// Depending on the type in [BomBlockPathRecord::path_type], there's additional data in the
+    /// object.
+    pub type_data: BlockFileTypeData<'a>,
+
+    /// We don't know what this field is, but we've observed it whenever a file info block was
+    /// present, they're always 0.
+    pub unknown_suffix: [u8; 8],
+}
+
+impl From<BomFileInfo> for BlockFileInfo<'_> {
+    fn from(file_info: BomFileInfo) -> Self {
+        Self {
+            mode: file_info.file_mode,
+            user: file_info.user_id,
+            group: file_info.group_id,
+            mtime: u32::try_from(file_info.mtime.timestamp())
+                .expect("timestamp must be within epoch u32 range"),
+            size: file_info.size as u32,
+            // Seems to always be 1
+            type_specific_version: 1,
+            type_data: file_info.type_data.into(),
+            unknown_suffix: [0; 8],
+        }
+    }
+}
+
 /// Block type defining low-level path information.
 ///
 /// This is where most of the metadata defining a BOM path lives.
@@ -729,36 +826,8 @@ pub struct BomBlockPathRecord<'a> {
     /// See [BomBlockInfoFlags].
     pub flags: u16,
 
-    /// File mode.
-    pub mode: u16,
-
-    /// UID of owner.
-    pub user: u32,
-
-    /// GID of owner.
-    pub group: u32,
-
-    /// Modified time in seconds since UNIX epoch.
-    pub mtime: u32,
-
-    /// Size in bytes.
-    pub size: u32,
-
-    /// Unknown.
-    pub b: u8,
-
-    /// CRC32 checksum or device type.
-    pub checksum_or_type: u32,
-
-    /// Length of link name.
-    ///
-    /// May be non-0 for non-link path records.
-    ///
-    /// Includes NULL terminator.
-    pub link_name_length: u32,
-
-    /// Link path name.
-    pub link_name: Option<Cow<'a, CStr>>,
+    /// If [BomBlockInfoFlags::STAT] is set
+    pub file_info: Option<BlockFileInfo<'a>>,
 }
 
 impl<'a> BomBlockPathRecord<'a> {
@@ -767,16 +836,37 @@ impl<'a> BomBlockPathRecord<'a> {
         writer.iowrite_with(self.path_type, scroll::BE)?;
         writer.iowrite_with(self.version, scroll::BE)?;
         writer.iowrite_with(self.flags, scroll::BE)?;
-        writer.iowrite_with(self.mode, scroll::BE)?;
-        writer.iowrite_with(self.user, scroll::BE)?;
-        writer.iowrite_with(self.group, scroll::BE)?;
-        writer.iowrite_with(self.mtime, scroll::BE)?;
-        writer.iowrite_with(self.size, scroll::BE)?;
-        writer.iowrite_with(self.b, scroll::BE)?;
-        writer.iowrite_with(self.checksum_or_type, scroll::BE)?;
-        writer.iowrite_with(self.link_name_length, scroll::BE)?;
-        if let Some(link_name) = &self.link_name {
-            writer.write_all(link_name.to_bytes_with_nul())?;
+        if let Some(file_info) = &self.file_info {
+            writer.iowrite_with(file_info.mode, scroll::BE)?;
+            writer.iowrite_with(file_info.user, scroll::BE)?;
+            writer.iowrite_with(file_info.group, scroll::BE)?;
+            writer.iowrite_with(file_info.mtime, scroll::BE)?;
+            writer.iowrite_with(file_info.size, scroll::BE)?;
+            writer.iowrite_with(file_info.type_specific_version, scroll::BE)?;
+            match file_info.type_data {
+                // No further data
+                BlockFileTypeData::Directory => (),
+                BlockFileTypeData::File { checksum } => {
+                    if let Some(checksum) = checksum {
+                        writer.iowrite_with(checksum, scroll::BE)?;
+                    }
+                }
+                BlockFileTypeData::Symlink {
+                    checksum,
+                    link_name_length: target_name_length,
+                    link_name: ref target,
+                } => {
+                    writer.iowrite_with(checksum, scroll::BE)?;
+                    writer.iowrite_with(target_name_length, scroll::BE)?;
+                    writer.write_all(target.to_bytes_with_nul())?;
+                }
+                BlockFileTypeData::Device { device_number } => {
+                    writer.iowrite_with(device_number, scroll::BE)?;
+                }
+            }
+
+            // Not sure what this is, but it's always there when Apple writes this data
+            writer.write_all(&file_info.unknown_suffix)?;
         }
 
         Ok(())
@@ -784,41 +874,41 @@ impl<'a> BomBlockPathRecord<'a> {
 
     /// Obtain the link name of this record, if present.
     pub fn string_link_name(&self) -> Option<String> {
-        self.link_name
-            .as_ref()
-            .map(|s| s.to_string_lossy().to_string())
+        let file_info = self.file_info.as_ref()?;
+        if let BlockFileTypeData::Symlink { ref link_name, .. } = file_info.type_data {
+            Some(link_name.to_string_lossy().to_string())
+        } else {
+            None
+        }
     }
 }
 
 impl<'a> From<&BomPath> for BomBlockPathRecord<'a> {
     fn from(bp: &BomPath) -> Self {
-        let flags: BomBlockInfoFlags = match bp.path_type() {
-            BomPathType::Directory => BomBlockInfoFlags::ALLDATA,
-            BomPathType::File => {
-                let mut flags = BomBlockInfoFlags::STAT;
-                if bp.crc32.is_some() {
+        let mut flags = BomBlockInfoFlags::empty();
+
+        let file_info: Option<BlockFileInfo> = bp.file_info.clone().map(Into::into);
+        if let Some(file_info) = &file_info {
+            flags |= BomBlockInfoFlags::STAT;
+
+            match file_info.type_data {
+                BlockFileTypeData::File {
+                    // Only include a checksum flag for files if they actually have one
+                    checksum: Some(_),
+                    ..
+                }
+                | BlockFileTypeData::Symlink { .. } => {
                     flags |= BomBlockInfoFlags::CKSUMS;
                 }
-                flags
+                _ => {}
             }
-            _ => todo!("Not implemented"),
-        };
+        }
 
         BomBlockPathRecord {
             path_type: bp.path_type.into(),
             version: 1,
             flags: flags.bits(),
-            mode: bp.file_mode,
-            user: bp.user_id,
-            group: bp.group_id,
-            mtime: u32::try_from(bp.mtime.timestamp())
-                .expect("timestamp must be within epoch u32 range"),
-            size: bp.size as u32,
-            // Seems to always be 1
-            b: 1,
-            checksum_or_type: bp.crc32.unwrap_or(0),
-            link_name_length: 0,
-            link_name: None,
+            file_info,
         }
     }
 }
@@ -829,23 +919,67 @@ impl<'a> scroll::ctx::TryFromCtx<'a, scroll::Endian> for BomBlockPathRecord<'a> 
     fn try_from_ctx(data: &'a [u8], le: scroll::Endian) -> Result<(Self, usize), Self::Error> {
         let offset = &mut 0;
 
-        let path_type = data.gread_with(offset, le)?;
-        let a = data.gread_with(offset, le)?;
-        let architecture = data.gread_with(offset, le)?;
-        let mode = data.gread_with(offset, le)?;
-        let user = data.gread_with(offset, le)?;
-        let group = data.gread_with(offset, le)?;
-        let mtime = data.gread_with(offset, le)?;
-        let size = data.gread_with(offset, le)?;
-        let b = data.gread_with(offset, le)?;
-        let checksum_or_type = data.gread_with(offset, le)?;
-        let link_name_length = data.gread_with(offset, le)?;
+        let path_type: u8 = data.gread_with(offset, le)?;
+        let version = data.gread_with(offset, le)?;
+        let flags = data.gread_with(offset, le)?;
 
-        let link_name = if path_type == BomPathType::Link.into() && link_name_length > 0 {
-            let link_name_data = &data[*offset..*offset + link_name_length as usize];
-            Some(Cow::from(
-                CStr::from_bytes_with_nul(link_name_data).map_err(|_| Error::BadVariableString)?,
-            ))
+        let file_info = if flags & BomBlockInfoFlags::STAT.bits() != 0 {
+            let mode = data.gread_with(offset, le)?;
+            let user = data.gread_with(offset, le)?;
+            let group = data.gread_with(offset, le)?;
+            let mtime = data.gread_with(offset, le)?;
+            let size = data.gread_with(offset, le)?;
+            let type_specific_version = data.gread_with(offset, le)?;
+
+            let type_data = match path_type.into() {
+                BomPathType::Directory => BlockFileTypeData::Directory,
+                BomPathType::File => {
+                    let checksum = if flags & BomBlockInfoFlags::CKSUMS.bits() != 0 {
+                        let checksum: u32 = data.gread_with(offset, le)?;
+                        Some(checksum)
+                    } else {
+                        None
+                    };
+                    BlockFileTypeData::File { checksum }
+                }
+                BomPathType::Link => {
+                    let checksum = data.gread_with(offset, le)?;
+                    let link_name_length: u32 = data.gread_with(offset, le)?;
+                    let link_name_data = &data[*offset..*offset + link_name_length as usize];
+                    *offset += link_name_length as usize;
+                    let link_name = Cow::from(
+                        CStr::from_bytes_with_nul(link_name_data)
+                            .map_err(|_| Error::BadVariableString)?,
+                    );
+                    BlockFileTypeData::Symlink {
+                        checksum,
+                        link_name_length,
+                        link_name,
+                    }
+                }
+                BomPathType::Dev => {
+                    let device_number = data.gread_with(offset, le)?;
+                    BlockFileTypeData::Device { device_number }
+                }
+                BomPathType::Other(value) => {
+                    return Err(Error::Scroll(scroll::Error::Custom(format!(
+                        "unsupported BOM object type: {value}"
+                    ))));
+                }
+            };
+
+            let unknown_suffix = data.gread_with::<[u8; 8]>(offset, le)?;
+
+            Some(BlockFileInfo {
+                mode,
+                user,
+                group,
+                mtime,
+                size,
+                type_specific_version,
+                type_data,
+                unknown_suffix,
+            })
         } else {
             None
         };
@@ -853,17 +987,9 @@ impl<'a> scroll::ctx::TryFromCtx<'a, scroll::Endian> for BomBlockPathRecord<'a> 
         Ok((
             Self {
                 path_type,
-                version: a,
-                flags: architecture,
-                mode,
-                user,
-                group,
-                mtime,
-                size,
-                b,
-                checksum_or_type,
-                link_name_length,
-                link_name,
+                version,
+                flags,
+                file_info,
             },
             *offset,
         ))

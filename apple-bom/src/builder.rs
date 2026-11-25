@@ -19,7 +19,7 @@ use {
             BomBlockVIndex, BomBlocksEntry, BomBlocksIndex, BomHeader, BomInfoEntry, BomPathsEntry,
             BomVar, BomVarsIndex,
         },
-        path::{BomPath, BomPathType},
+        path::{BomFileInfo, BomPath, BomPathType},
     },
     chrono::{DateTime, Utc},
     scroll::IOwrite,
@@ -90,13 +90,14 @@ impl BomBuilder {
         BomPath {
             path_type: BomPathType::File,
             path: "".to_string(),
-            file_mode: self.default_mode_file,
-            user_id: self.default_uid,
-            group_id: self.default_gid,
-            mtime: self.default_mtime,
-            size: 0,
-            crc32: None,
-            link_name: None,
+            file_info: Some(BomFileInfo {
+                file_mode: self.default_mode_file,
+                user_id: self.default_uid,
+                group_id: self.default_gid,
+                mtime: self.default_mtime,
+                size: 0,
+                type_data: crate::path::BomFileTypeData::File { crc32: None },
+            }),
         }
     }
 
@@ -143,8 +144,8 @@ impl BomBuilder {
 
         let mut path = self.default_file_path();
         path.path = bom_path.clone();
-        path.size = metadata.len() as usize;
-        path.crc32 = Some(crc32);
+        path.set_size(metadata.len() as usize);
+        path.set_crc32(Some(crc32));
 
         self.paths.insert(bom_path.clone(), path);
 
@@ -198,8 +199,8 @@ impl BomBuilder {
 
         let mut path = self.default_file_path();
         path.path = bom_path.clone();
-        path.size = data.len();
-        path.crc32 = Some(cksum(data)?);
+        path.set_size(data.len());
+        path.set_crc32(Some(cksum(data)?));
 
         self.paths.insert(bom_path.clone(), path);
 

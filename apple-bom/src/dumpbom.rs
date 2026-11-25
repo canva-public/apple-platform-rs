@@ -113,6 +113,10 @@ fn main_impl() -> BomResult<()> {
         }
         "paths-short" => {
             for path in bom.paths()? {
+                if path.file_info.is_none() {
+                    println!("(no stat) {}", path.path());
+                    continue;
+                }
                 if let Some(link) = path.link_name() {
                     println!("{} {} -> {}", path.symbolic_mode(), path.path(), link);
                 } else {
