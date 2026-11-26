@@ -16,8 +16,8 @@ use {
         format::{
             BomBlock, BomBlockBomInfo, BomBlockFile, BomBlockPathInfoIndex, BomBlockPathRecord,
             BomBlockPathRecordPointer, BomBlockPaths, BomBlockTree, BomBlockTreePointer,
-            BomBlockVIndex, BomBlocksEntry, BomBlocksIndex, BomHeader, BomInfoEntry, BomPathsEntry,
-            BomVar, BomVarsIndex,
+            BomBlockVIndex, BomBlocksEntry, BomBlocksIndex, BomCpuType, BomHeader, BomInfoEntry,
+            BomPathsEntry, BomVar, BomVarsIndex,
         },
         path::{BomFileInfo, BomPath, BomPathType},
     },
@@ -96,7 +96,10 @@ impl BomBuilder {
                 group_id: self.default_gid,
                 mtime: self.default_mtime,
                 size: 0,
-                type_data: crate::path::BomFileTypeData::File { crc32: None },
+                type_data: crate::path::BomFileTypeData::File {
+                    crc32: None,
+                    architecture: None,
+                },
             }),
         }
     }
@@ -279,19 +282,19 @@ impl BomBuilder {
                 // We aren't sure what these values mean. But these are the values
                 // written by Apple tooling.
                 BomInfoEntry {
-                    a: 0,
+                    cpu_type: BomCpuType::Generic,
                     b: 0,
                     c: 8546296,
                     d: 0,
                 },
                 BomInfoEntry {
-                    a: 16777223,
+                    cpu_type: BomCpuType::X86_64,
                     b: 0,
                     c: 37959280,
                     d: 0,
                 },
                 BomInfoEntry {
-                    a: 16777228,
+                    cpu_type: BomCpuType::Arm64,
                     b: 0,
                     c: 25620800,
                     d: 0,

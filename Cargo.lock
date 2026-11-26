@@ -162,6 +162,7 @@ dependencies = [
  "chrono",
  "clap",
  "crc",
+ "goblin",
  "hex",
  "scroll",
  "simple-file-manifest",

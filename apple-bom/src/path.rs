@@ -11,7 +11,7 @@ use {crate::cksum::cksum, std::os::unix::fs::MetadataExt, std::path::Path};
 use {
     crate::{
         error::Error,
-        format::{BlockFileInfo, BlockFileTypeData},
+        format::{BlockFileInfo, BlockFileTypeData, FileArchitectureInfo},
     },
     chrono::{DateTime, TimeZone, Utc},
     simple_file_manifest::{
@@ -66,16 +66,30 @@ impl From<BomPathType> for u8 {
 #[derive(Clone, Debug)]
 pub enum BomFileTypeData {
     Directory,
-    File { crc32: Option<u32> },
-    Symlink { crc32: u32, link_name: String },
-    Device { device_number: u32 },
+    File {
+        crc32: Option<u32>,
+        architecture: Option<FileArchitectureInfo>,
+    },
+    Symlink {
+        crc32: u32,
+        link_name: String,
+    },
+    Device {
+        device_number: u32,
+    },
 }
 
 impl<'a> From<BlockFileTypeData<'a>> for BomFileTypeData {
     fn from(value: BlockFileTypeData) -> Self {
         match value {
             BlockFileTypeData::Directory => Self::Directory,
-            BlockFileTypeData::File { checksum } => Self::File { crc32: checksum },
+            BlockFileTypeData::File {
+                checksum,
+                architecture,
+            } => Self::File {
+                crc32: checksum,
+                architecture,
+            },
             BlockFileTypeData::Symlink {
                 checksum,
                 link_name_length: _,
@@ -174,11 +188,12 @@ impl BomPath {
                 "'{}' should be regular file",
                 path.to_string_lossy()
             );
-            let reader = std::fs::File::open(path)?;
+            let data = std::fs::read(path)?;
             (
                 BomPathType::File,
                 BomFileTypeData::File {
-                    crc32: Some(cksum(reader)?),
+                    crc32: Some(cksum(data.as_slice())?),
+                    architecture: FileArchitectureInfo::from_bytes(data.as_slice())?,
                 },
             )
         };
@@ -361,7 +376,7 @@ impl BomPath {
     /// Should only be set for files and links.
     pub fn crc32(&self) -> Option<u32> {
         match self.file_info.as_ref()?.type_data {
-            BomFileTypeData::File { crc32 } => crc32,
+            BomFileTypeData::File { crc32, .. } => crc32,
             BomFileTypeData::Symlink { crc32, .. } => Some(crc32),
             _ => None,
         }
@@ -370,7 +385,7 @@ impl BomPath {
     /// Set the CRC32 of this path.
     pub fn set_crc32(&mut self, value: Option<u32>) -> Option<u32> {
         match &mut self.file_info.as_mut()?.type_data {
-            BomFileTypeData::File { crc32 } => {
+            BomFileTypeData::File { crc32, .. } => {
                 let old = *crc32;
                 *crc32 = value;
                 old

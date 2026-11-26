@@ -137,10 +137,15 @@
 
 use {
     crate::{
+        cksum::cksum,
         error::Error,
         path::{BomFileInfo, BomFileTypeData, BomPath, BomPathType},
     },
-    scroll::{IOwrite, Pread, Pwrite, SizeWith},
+    goblin::mach::Mach,
+    scroll::{
+        ctx::{IntoCtx, SizeWith, TryFromCtx, TryIntoCtx},
+        IOwrite, Pread, Pwrite, SizeWith,
+    },
     std::{
         borrow::Cow,
         collections::HashMap,
@@ -402,6 +407,74 @@ impl<'a> scroll::ctx::TryFromCtx<'a, scroll::Endian> for BomBlockBomInfo {
     }
 }
 
+// Taken from <mach/machine.h>, this matches the values we observed in Bom files and aligns with the
+// objects those Bom files referenced.
+pub const CPU_ARCH_ABI64: u32 = 0x0100_0000;
+pub const CPU_TYPE_X86: u32 = 7;
+pub const CPU_TYPE_ARM: u32 = 12;
+
+pub const CPU_TYPE_X86_64: u32 = CPU_TYPE_X86 | CPU_ARCH_ABI64;
+pub const CPU_TYPE_ARM64: u32 = CPU_TYPE_ARM | CPU_ARCH_ABI64;
+
+#[repr(u32)]
+#[derive(Clone, Copy, Default, Debug)]
+pub enum BomCpuType {
+    #[default]
+    Generic = 0,
+    X86_64 = CPU_TYPE_X86_64,
+    Arm64 = CPU_TYPE_ARM64,
+}
+
+impl TryFrom<u32> for BomCpuType {
+    type Error = scroll::Error;
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(BomCpuType::Generic),
+            CPU_TYPE_X86_64 => Ok(BomCpuType::X86_64),
+            CPU_TYPE_ARM64 => Ok(BomCpuType::Arm64),
+            _ => Err(scroll::Error::Custom(format!(
+                "unsupported BOM CPU type: {value:#010x}"
+            ))),
+        }
+    }
+}
+
+impl From<BomCpuType> for u32 {
+    fn from(value: BomCpuType) -> Self {
+        value as u32
+    }
+}
+
+impl IntoCtx<scroll::Endian> for BomCpuType {
+    fn into_ctx(self, this: &mut [u8], ctx: scroll::Endian) {
+        let value = u32::from(self);
+
+        <u32 as scroll::ctx::IntoCtx<scroll::Endian>>::into_ctx(value, this, ctx);
+    }
+}
+
+impl TryIntoCtx<scroll::Endian> for &BomCpuType {
+    type Error = scroll::Error;
+
+    fn try_into_ctx(self, bytes: &mut [u8], endian: scroll::Endian) -> Result<usize, Self::Error> {
+        bytes.pwrite_with(u32::from(*self), 0, endian)
+    }
+}
+
+impl SizeWith<scroll::Endian> for BomCpuType {
+    fn size_with(_: &scroll::Endian) -> usize {
+        4
+    }
+}
+
+impl<'a> TryFromCtx<'a, scroll::Endian> for BomCpuType {
+    type Error = scroll::Error;
+    fn try_from_ctx(from: &'a [u8], ctx: scroll::Endian) -> Result<(Self, usize), Self::Error> {
+        let value = from.pread_with::<u32>(0, ctx)?;
+        Ok((Self::try_from(value)?, 4))
+    }
+}
+
 /// Holds data records stored within [BomBlockBomInfo].
 ///
 /// The fields have something to do with architecture information. But we don't
@@ -409,7 +482,7 @@ impl<'a> scroll::ctx::TryFromCtx<'a, scroll::Endian> for BomBlockBomInfo {
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, IOwrite, Pread, Pwrite, SizeWith)]
 pub struct BomInfoEntry {
-    pub a: u32,
+    pub cpu_type: BomCpuType,
     pub b: u32,
     pub c: u32,
     pub d: u32,
@@ -711,6 +784,118 @@ bitflags::bitflags! {
 }
 
 #[derive(Clone, Default, Debug)]
+pub struct FileArchitectureEntry {
+    cpu_type: BomCpuType,
+
+    cpu_subtype: u32,
+
+    slice_size: u32,
+
+    slice_checksum: u32,
+}
+
+impl<'a> TryFromCtx<'a, scroll::Endian> for FileArchitectureEntry {
+    type Error = Error;
+    fn try_from_ctx(data: &'a [u8], le: scroll::Endian) -> Result<(Self, usize), Self::Error> {
+        let offset = &mut 0;
+
+        let cpu_type = data.gread_with::<u32>(offset, le)?;
+        let cpu_type: BomCpuType = cpu_type.try_into()?;
+        let cpu_subtype = data.gread_with::<u32>(offset, le)?;
+        let slice_size = data.gread_with::<u32>(offset, le)?;
+        let slice_checksum = data.gread_with::<u32>(offset, le)?;
+
+        Ok((
+            Self {
+                cpu_type,
+                cpu_subtype,
+                slice_size,
+                slice_checksum,
+            },
+            4 * 4,
+        ))
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub enum BinaryKind {
+    #[default]
+    Thin,
+    Fat,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct FileArchitectureInfo {
+    kind: BinaryKind,
+    version: u8,
+    entries: Vec<FileArchitectureEntry>,
+}
+
+impl FileArchitectureInfo {
+    pub fn write(&self, writer: &mut impl Write) -> Result<(), Error> {
+        let count = self.entries.len() as u32;
+        writer.iowrite_with(self.version, scroll::BE)?;
+        writer.iowrite_with(count, scroll::BE)?;
+
+        for entry in &self.entries {
+            writer.iowrite_with(u32::from(entry.cpu_type), scroll::BE)?;
+            writer.iowrite_with(entry.cpu_subtype, scroll::BE)?;
+            writer.iowrite_with(entry.slice_size, scroll::BE)?;
+            writer.iowrite_with(entry.slice_checksum, scroll::BE)?;
+        }
+        Ok(())
+    }
+
+    pub fn from_bytes(data: &[u8]) -> Result<Option<FileArchitectureInfo>, Error> {
+        // Too small to be Mach-O and goblin returns a Malformed error if we sent a small file
+        if data.len() < 4 {
+            return Ok(None);
+        }
+        let mach_data = match Mach::parse(data) {
+            Ok(x) => x,
+            // Not a Mach-O file
+            Err(goblin::error::Error::BadMagic(_)) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+
+        let (kind, entries) = match mach_data {
+            Mach::Binary(binary) => {
+                let entries = vec![FileArchitectureEntry {
+                    cpu_type: binary.header.cputype.try_into()?,
+                    cpu_subtype: binary.header.cpusubtype,
+                    slice_size: u32::try_from(data.len())
+                        .expect("binary size must be smaller than 4GB"),
+                    slice_checksum: cksum(data)?,
+                }];
+                (BinaryKind::Thin, entries)
+            }
+            Mach::Fat(fat) => {
+                let mut entries = Vec::new();
+                for arch in fat.arches()? {
+                    let start = arch.offset as usize;
+                    let end = start + (arch.size as usize);
+                    let slice = data
+                        .get(start..end)
+                        .expect("mach-o offsets to be valid in data");
+                    entries.push(FileArchitectureEntry {
+                        cpu_type: arch.cputype.try_into()?,
+                        cpu_subtype: arch.cpusubtype,
+                        slice_size: arch.size,
+                        slice_checksum: cksum(slice)?,
+                    })
+                }
+                (BinaryKind::Fat, entries)
+            }
+        };
+        Ok(Some(FileArchitectureInfo {
+            kind,
+            version: 1,
+            entries,
+        }))
+    }
+}
+
+#[derive(Clone, Default, Debug)]
 pub enum BlockFileTypeData<'a> {
     #[default]
     Directory,
@@ -719,6 +904,9 @@ pub enum BlockFileTypeData<'a> {
         /// Files may not have this set, because Apple allows creating path-only BOMs from a file
         /// list. Then we don't have a checksum.
         checksum: Option<u32>,
+
+        /// If the file is an executable (Mach-O binary), this contains details about that file
+        architecture: Option<FileArchitectureInfo>,
     },
     Symlink {
         /// CRC32 checksum (see [crate::cksum])
@@ -743,7 +931,13 @@ impl<'a> From<BomFileTypeData> for BlockFileTypeData<'a> {
     fn from(type_data: BomFileTypeData) -> Self {
         match type_data {
             BomFileTypeData::Directory => Self::Directory,
-            BomFileTypeData::File { crc32 } => Self::File { checksum: crc32 },
+            BomFileTypeData::File {
+                crc32,
+                architecture,
+            } => Self::File {
+                checksum: crc32,
+                architecture,
+            },
             BomFileTypeData::Symlink { crc32, link_name } => {
                 let link_name =
                     CString::new(link_name.clone()).expect("string should not contain a NUL byte");
@@ -846,9 +1040,15 @@ impl<'a> BomBlockPathRecord<'a> {
             match file_info.type_data {
                 // No further data
                 BlockFileTypeData::Directory => (),
-                BlockFileTypeData::File { checksum } => {
+                BlockFileTypeData::File {
+                    checksum,
+                    ref architecture,
+                } => {
                     if let Some(checksum) = checksum {
                         writer.iowrite_with(checksum, scroll::BE)?;
+                    }
+                    if let Some(architecture) = architecture {
+                        architecture.write(writer)?;
                     }
                 }
                 BlockFileTypeData::Symlink {
@@ -893,11 +1093,22 @@ impl<'a> From<&BomPath> for BomBlockPathRecord<'a> {
 
             match file_info.type_data {
                 BlockFileTypeData::File {
-                    // Only include a checksum flag for files if they actually have one
-                    checksum: Some(_),
-                    ..
+                    checksum,
+                    ref architecture,
+                } => {
+                    if checksum.is_some() {
+                        flags |= BomBlockInfoFlags::CKSUMS;
+                    }
+                    if let Some(architecture) = architecture {
+                        flags |= BomBlockInfoFlags::ARCH;
+                        let kind_bits = match architecture.kind {
+                            BinaryKind::Thin => 0x1000,
+                            BinaryKind::Fat => 0x2000,
+                        };
+                        flags |= BomBlockInfoFlags::from_bits_retain(kind_bits);
+                    }
                 }
-                | BlockFileTypeData::Symlink { .. } => {
+                BlockFileTypeData::Symlink { .. } => {
                     flags |= BomBlockInfoFlags::CKSUMS;
                 }
                 _ => {}
@@ -940,7 +1151,41 @@ impl<'a> scroll::ctx::TryFromCtx<'a, scroll::Endian> for BomBlockPathRecord<'a> 
                     } else {
                         None
                     };
-                    BlockFileTypeData::File { checksum }
+
+                    let binary_kind = ((flags & 0xf000) >> 12) as u8;
+                    let binary_kind = match binary_kind {
+                        0 => None,
+                        1 => Some(BinaryKind::Thin),
+                        2 => Some(BinaryKind::Fat),
+                        v => {
+                            return Err(Error::Scroll(scroll::Error::Custom(format!(
+                                "invalid binary_kind {v}"
+                            ))))
+                        }
+                    };
+                    let architecture = match binary_kind {
+                        None => None,
+                        Some(kind) => {
+                            let version = data.gread_with(offset, le)?;
+                            let count = data.gread_with::<u32>(offset, le)?;
+
+                            let mut entries = Vec::with_capacity(count as usize);
+                            for _ in 0..count {
+                                entries.push(data.gread_with::<FileArchitectureEntry>(offset, le)?);
+                            }
+                            let architecture = FileArchitectureInfo {
+                                kind,
+                                version,
+                                entries,
+                            };
+                            Some(architecture)
+                        }
+                    };
+
+                    BlockFileTypeData::File {
+                        checksum,
+                        architecture,
+                    }
                 }
                 BomPathType::Link => {
                     let checksum = data.gread_with(offset, le)?;

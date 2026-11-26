@@ -34,4 +34,7 @@ pub enum Error {
 
     #[error("invalid time value")]
     BadTime,
+
+    #[error("Goblin error: {0}")]
+    Goblin(#[from] goblin::error::Error),
 }
