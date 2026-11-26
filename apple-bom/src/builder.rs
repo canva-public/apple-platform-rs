@@ -14,10 +14,10 @@ use {
         cksum::cksum,
         error::Error,
         format::{
-            BomBlock, BomBlockBomInfo, BomBlockFile, BomBlockPathInfoIndex, BomBlockPathRecord,
-            BomBlockPathRecordPointer, BomBlockPaths, BomBlockTree, BomBlockTreePointer,
-            BomBlockVIndex, BomBlocksEntry, BomBlocksIndex, BomCpuType, BomHeader, BomInfoEntry,
-            BomPathsEntry, BomVar, BomVarsIndex,
+            BlockFileTypeData, BomBlock, BomBlockBomInfo, BomBlockFile, BomBlockPathInfoIndex,
+            BomBlockPathRecord, BomBlockPathRecordPointer, BomBlockPaths, BomBlockTree,
+            BomBlockTreePointer, BomBlockVIndex, BomBlocksEntry, BomBlocksIndex, BomCpuType,
+            BomHeader, BomInfoEntry, BomPathsEntry, BomVar, BomVarsIndex,
         },
         path::{BomFileInfo, BomPath, BomPathType},
     },
@@ -272,34 +272,57 @@ impl BomBuilder {
         // Block at index 0 is the special empty block.
         blocks.push(BomBlock::Empty);
 
+        let mut architecture_entries: HashMap<BomCpuType, u32> = HashMap::new();
+
+        for (_, path_record, _) in records.iter() {
+            let file_info = if let Some(ref file_info) = path_record.file_info {
+                file_info
+            } else {
+                continue;
+            };
+            match file_info.type_data {
+                // These don't contribute size
+                BlockFileTypeData::Device { .. } => continue,
+                BlockFileTypeData::Directory => continue,
+                BlockFileTypeData::Symlink { .. } => todo!("symlink not supported yet"),
+                BlockFileTypeData::File {
+                    ref architecture, ..
+                } => {
+                    if let Some(architecture) = architecture {
+                        for entry in architecture.entries.iter() {
+                            let total_entry =
+                                architecture_entries.entry(entry.cpu_type).or_insert(0u32);
+                            *total_entry = *total_entry + entry.slice_size;
+                        }
+                    } else {
+                        let entry = architecture_entries
+                            .entry(BomCpuType::Generic)
+                            .or_insert(0u32);
+                        *entry = *entry + file_info.size;
+                    }
+                }
+            }
+        }
+
+        let mut architecture_entries: Vec<BomInfoEntry> = architecture_entries
+            .into_iter()
+            .map(|(cpu_type, total)| BomInfoEntry {
+                cpu_type,
+                b: 0,
+                c: total,
+                d: 0,
+            })
+            .collect();
+        // Apple seems to sort them this way, though it probably doesn't matter
+        architecture_entries.sort_by_key(|entry| u32::from(entry.cpu_type));
+
         // By convention, block at index 1 is BomInfo.
         blocks.push(BomBlock::BomInfo(BomBlockBomInfo {
             version: 1,
             // 1 extra record for the null path.
             number_of_paths: records.len() as u32 + 1,
-            number_of_info_entries: 3,
-            entries: vec![
-                // We aren't sure what these values mean. But these are the values
-                // written by Apple tooling.
-                BomInfoEntry {
-                    cpu_type: BomCpuType::Generic,
-                    b: 0,
-                    c: 8546296,
-                    d: 0,
-                },
-                BomInfoEntry {
-                    cpu_type: BomCpuType::X86_64,
-                    b: 0,
-                    c: 37959280,
-                    d: 0,
-                },
-                BomInfoEntry {
-                    cpu_type: BomCpuType::Arm64,
-                    b: 0,
-                    c: 25620800,
-                    d: 0,
-                },
-            ],
+            number_of_info_entries: architecture_entries.len() as u32,
+            entries: architecture_entries,
         }));
 
         let mut vars_index = BomVarsIndex {

@@ -417,7 +417,7 @@ pub const CPU_TYPE_X86_64: u32 = CPU_TYPE_X86 | CPU_ARCH_ABI64;
 pub const CPU_TYPE_ARM64: u32 = CPU_TYPE_ARM | CPU_ARCH_ABI64;
 
 #[repr(u32)]
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, Eq, Hash, PartialEq)]
 pub enum BomCpuType {
     #[default]
     Generic = 0,
@@ -785,13 +785,10 @@ bitflags::bitflags! {
 
 #[derive(Clone, Default, Debug)]
 pub struct FileArchitectureEntry {
-    cpu_type: BomCpuType,
-
-    cpu_subtype: u32,
-
-    slice_size: u32,
-
-    slice_checksum: u32,
+    pub cpu_type: BomCpuType,
+    pub cpu_subtype: u32,
+    pub slice_size: u32,
+    pub slice_checksum: u32,
 }
 
 impl<'a> TryFromCtx<'a, scroll::Endian> for FileArchitectureEntry {
@@ -826,9 +823,9 @@ pub enum BinaryKind {
 
 #[derive(Clone, Default, Debug)]
 pub struct FileArchitectureInfo {
-    kind: BinaryKind,
-    version: u8,
-    entries: Vec<FileArchitectureEntry>,
+    pub kind: BinaryKind,
+    pub version: u8,
+    pub entries: Vec<FileArchitectureEntry>,
 }
 
 impl FileArchitectureInfo {
