@@ -67,8 +67,21 @@ fn main_impl() -> BomResult<()> {
     match action.as_str() {
         "blocks-index" => {
             println!("{} total blocks", bom.blocks.count);
-            for (i, entry) in bom.blocks.blocks.iter().enumerate() {
-                println!("#{i}: {entry:?}");
+            let mut start = 0;
+            for entries in bom
+                .blocks
+                .blocks
+                .chunk_by(|left, right| (left.length == 0) == (right.length == 0))
+            {
+                if entries[0].length == 0 {
+                    let last = start + entries.len() - 1;
+                    println!("#{start}..=#{last}: {} empty entries", entries.len());
+                } else {
+                    for (offset, entry) in entries.iter().enumerate() {
+                        println!("#{}: {entry:?}", start + offset);
+                    }
+                }
+                start += entries.len();
             }
         }
         "blocks" => {
