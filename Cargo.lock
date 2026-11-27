@@ -160,7 +160,7 @@ version = "0.3.0"
 dependencies = [
  "chrono",
  "clap",
- "crc32fast",
+ "crc",
  "hex",
  "scroll",
  "simple-file-manifest",

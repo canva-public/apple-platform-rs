@@ -8,6 +8,7 @@
 
 use {
     crate::{
+        cksum::{cksum, cksum_with_size},
         error::Error,
         format::{
             BomBlock, BomBlockBomInfo, BomBlockFile, BomBlockPathInfoIndex, BomBlockPathRecord,
@@ -24,35 +25,10 @@ use {
         borrow::Cow,
         collections::{BTreeMap, HashMap},
         ffi::CString,
-        io::{Cursor, Read, Write},
+        io::{Cursor, Write},
         path::Path,
     },
 };
-
-fn crc32_path(path: &Path) -> std::io::Result<(u32, usize)> {
-    let mut h = crc32fast::Hasher::new();
-
-    let mut fh = std::fs::File::open(path)?;
-    let mut buffer = [0u8; 32768];
-    let mut file_size = 0;
-
-    loop {
-        let bytes_read = fh.read(&mut buffer)?;
-        if bytes_read == 0 {
-            break;
-        }
-        file_size += bytes_read;
-        h.update(&buffer[0..bytes_read]);
-    }
-
-    Ok((h.finalize(), file_size))
-}
-
-fn crc32_data(data: &[u8]) -> u32 {
-    let mut h = crc32fast::Hasher::new();
-    h.update(data);
-    h.finalize()
-}
 
 fn validate_bom_path(s: &str) -> Result<(), Error> {
     if s.starts_with('.') {
@@ -159,7 +135,7 @@ impl BomBuilder {
         validate_bom_path(&bom_path)?;
         let path = path.as_ref();
 
-        let (crc32, file_size) = crc32_path(path)?;
+        let (crc32, file_size) = cksum_with_size(std::fs::File::open(path)?)?;
 
         let mut path = self.default_file_path();
         path.path = bom_path.clone();
@@ -188,7 +164,7 @@ impl BomBuilder {
         let mut path = self.default_file_path();
         path.path = bom_path.clone();
         path.size = data.len();
-        path.crc32 = Some(crc32_data(data));
+        path.crc32 = Some(cksum(data)?);
 
         self.paths.insert(bom_path.clone(), path);
 
