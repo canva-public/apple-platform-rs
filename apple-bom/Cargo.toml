@@ -23,3 +23,6 @@ hex = "0.4.3"
 scroll = { version = "0.13.0", features = ["derive"] }
 simple-file-manifest = "0.11.0"
 thiserror = "2.0.18"
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+tempfile = "3.27.0"

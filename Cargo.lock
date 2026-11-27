@@ -164,6 +164,7 @@ dependencies = [
  "hex",
  "scroll",
  "simple-file-manifest",
+ "tempfile",
  "thiserror 2.0.18",
 ]
 
