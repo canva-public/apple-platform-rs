@@ -6,6 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+#[cfg(unix)]
+use std::fs::read_dir;
+
 use {
     crate::{
         cksum::{cksum, cksum_with_size},
@@ -147,6 +150,37 @@ impl BomBuilder {
         Ok(self.paths.get_mut(&bom_path).unwrap())
     }
 
+    #[cfg(unix)]
+    pub fn add_directory(&mut self, root: impl AsRef<Path>) -> Result<(), Error> {
+        let root = root.as_ref();
+        if !root.is_dir() {
+            return Err(Error::CliBadArgs(format!(
+                "Path '{}' is not a directory",
+                root.to_string_lossy()
+            )));
+        }
+        self.add_directory_recursive(root, root)
+    }
+
+    #[cfg(unix)]
+    fn add_directory_recursive(&mut self, directory: &Path, root: &Path) -> Result<(), Error> {
+        // Add entry for this directory itself
+        let bom_path = BomPath::from_filesystem(directory, root)?;
+        self.paths.insert(bom_path.path().to_string(), bom_path);
+
+        for entry in read_dir(directory)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                self.add_directory_recursive(&entry.path(), root)?;
+                // Directory adds itself at start of function, skip rest of loop
+                continue;
+            }
+            let bom_path = BomPath::from_filesystem(&entry.path(), root)?;
+            self.paths.insert(bom_path.path().to_string(), bom_path);
+        }
+        Ok(())
+    }
+
     /// Add a file to this BOM with content specified from a slice.
     ///
     /// A mutable reference to the just-added entry is returned to allow
@@ -177,116 +211,47 @@ impl BomBuilder {
         let mut path_to_path_id = HashMap::with_capacity(self.paths.len() + 1);
         let mut records = Vec::with_capacity(self.paths.len() + 1);
 
-        // Root directory is special.
-        path_to_path_id.insert(".".to_string(), 1u32);
-
-        let path_record = BomBlockPathRecord {
-            path_type: BomPathType::Directory.into(),
-            a: 1,
-            architecture: 1,
-            mode: 0,
-            user: 0,
-            group: 0,
-            mtime: 0,
-            size: 0,
-            b: 1,
-            checksum_or_type: 0,
-            link_name_length: 0,
-            link_name: None,
-        };
-        let file = BomBlockFile {
-            parent_path_id: 0,
-            name: Cow::from(CString::new(b".".to_vec()).expect("string is null terminated")),
-        };
-
-        records.push((1u32, path_record, file));
+        // First loop allocates IDs for each path
+        for (index_path, _) in &self.paths {
+            path_to_path_id.insert(index_path.to_string(), path_to_path_id.len() as u32 + 1);
+        }
 
         for (index_path, entry) in &self.paths {
-            // We need to emit parent paths before the file itself. So split
-            // on directory separator and iterate on all parent paths.
-            let path_parts = index_path.split('/').collect::<Vec<_>>();
-
-            for i in 1..path_parts.len() {
-                let parent_parts = &path_parts[0..i];
-                let path = format!("./{}", &parent_parts.join("/"));
-
-                // Already emitted it. Nothing to do here.
-                if path_to_path_id.contains_key(&path) {
-                    continue;
-                }
-
-                let path_id = path_to_path_id.len() as u32 + 1;
-
-                let parent_path = &path[0..path.rfind('/').expect("path should always have /")];
-                let parent_path_id = *path_to_path_id
-                    .get(parent_path)
-                    .expect("parent path should always be present");
-
-                let path_record = BomBlockPathRecord {
-                    path_type: BomPathType::Directory.into(),
-                    a: 1,
-                    architecture: 15,
-                    mode: self.default_mode_dir,
-                    user: self.default_uid,
-                    group: self.default_gid,
-                    mtime: self.default_mtime.timestamp() as u32,
-                    size: 0,
-                    b: 1,
-                    checksum_or_type: 0,
-                    link_name_length: 0,
-                    link_name: None,
-                };
-
-                let basename = parent_parts[i - 1];
-                let path_cstring = CString::new(basename)
-                    .map_err(|_| Error::BadPath(path.clone(), "path contains a NUL byte"))?;
-
+            // Special handling for root directory
+            if index_path == "." {
+                let path_record: BomBlockPathRecord = entry.into();
                 let file = BomBlockFile {
-                    parent_path_id,
-                    name: Cow::from(path_cstring),
+                    parent_path_id: 0,
+                    name: Cow::from(
+                        CString::new(b".".to_vec()).expect("string is null terminated"),
+                    ),
                 };
 
-                path_to_path_id.insert(path, path_id);
-                records.push((path_id, path_record, file));
+                let root_id = *path_to_path_id
+                    .get(index_path)
+                    .expect("root path should always be present");
+
+                records.push((root_id, path_record, file));
+                continue;
             }
 
-            // Now handle the file entry itself.
-            let path = format!("./{index_path}");
-            let parent_path = &path[0..path.rfind('/').expect("/ should appear in path")];
+            let (parent_path, basename) = index_path
+                .rsplit_once("/")
+                .unwrap_or((".", index_path.as_str()));
+
             let parent_path_id = *path_to_path_id
                 .get(parent_path)
-                .expect("parent path should be present");
-            let path_id = path_to_path_id.len() as u32 + 1;
+                .expect("parent path should always be present");
 
-            let basename = index_path.rsplit('/').next().unwrap_or(index_path);
-            let path_cstring = CString::new(basename)
-                .map_err(|_| Error::BadPath(path.clone(), "path contains a NUL byte"))?;
-
-            let path_record = BomBlockPathRecord {
-                path_type: entry.path_type().into(),
-                a: 1,
-                architecture: 15,
-                mode: entry.file_mode(),
-                user: entry.user_id(),
-                group: entry.group_id(),
-                mtime: entry.modified_time().timestamp() as _,
-                size: entry.size() as _,
-                b: 1,
-                checksum_or_type: entry.crc32().unwrap_or(0),
-                link_name_length: if let Some(link_name) = entry.link_name() {
-                    link_name.len() as u32 + 1
-                } else {
-                    0
-                },
-                link_name: entry.link_name_cstring().map(Cow::from),
-            };
+            let path_id = *path_to_path_id
+                .get(index_path)
+                .expect("index path should always be present");
 
             let file = BomBlockFile {
                 parent_path_id,
-                name: Cow::from(path_cstring),
+                name: Cow::from(CString::new(basename).expect("string is null terminated")),
             };
-
-            path_to_path_id.insert(path, path_id);
+            let path_record: BomBlockPathRecord = entry.into();
             records.push((path_id, path_record, file));
         }
 
@@ -678,20 +643,26 @@ impl BomBuilder {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::BomBuilder;
     use crate::{Error, ParsedBom};
+    use std::fs;
 
     #[test]
     fn list_paths_in_tree() -> Result<(), Error> {
         // Make enough files to require a tree so we can confirm we can still find all the files.
         const FILE_COUNT: usize = 600;
-        let mut builder = BomBuilder::default();
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("root");
+        let nested = root.join("nested");
+        fs::create_dir_all(&nested)?;
         for index in 0..FILE_COUNT {
-            builder.add_file_from_data(format!("nested/file-{index:03}"), b"abc")?;
+            fs::write(nested.join(format!("file-{index:03}")), b"abc")?;
         }
 
+        let mut builder = BomBuilder::default();
+        builder.add_directory(&root)?;
         let bytes = builder.build_bom()?;
         let paths = ParsedBom::parse(&bytes)?.paths()?;
         assert_eq!(paths.len(), FILE_COUNT + 2);

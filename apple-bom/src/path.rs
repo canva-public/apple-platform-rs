@@ -5,6 +5,9 @@
 // <LICENSE-MIT or http://opensource.org/licenses/MIT>, at your
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
+#[cfg(unix)]
+use {crate::cksum::cksum, std::os::unix::fs::MetadataExt, std::path::Path};
+
 use {
     crate::error::Error,
     chrono::{DateTime, TimeZone, Utc},
@@ -106,6 +109,60 @@ impl BomPath {
             size: record.size as _,
             crc32,
             link_name: record.string_link_name(),
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn from_filesystem(path: &Path, relative_to: &Path) -> Result<BomPath, Error> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        let ft = metadata.file_type();
+        let (path_type, checksum) = if ft.is_dir() {
+            (BomPathType::Directory, None)
+        } else if ft.is_symlink() {
+            todo!("Symlink not implemented");
+            // (BomPathType::Link, ?)
+        } else {
+            // At this point it has to be a file or we need to abort
+            assert!(
+                ft.is_file(),
+                "'{}' should be regular file",
+                path.to_string_lossy()
+            );
+            let reader = std::fs::File::open(path)?;
+            (BomPathType::File, Some(cksum(reader)?))
+        };
+
+        let relative = path.strip_prefix(relative_to).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "source path is outside of the BOM root",
+            )
+        })?;
+
+        let bom_path = if relative.as_os_str().is_empty() {
+            ".".to_string()
+        } else {
+            relative
+                .to_str()
+                .ok_or_else(|| {
+                    Error::BadPath(
+                        relative.to_string_lossy().to_string(),
+                        "path is not valid UTF-8",
+                    )
+                })?
+                .to_string()
+        };
+
+        Ok(BomPath {
+            path_type: path_type,
+            path: bom_path,
+            file_mode: metadata.mode() as u16,
+            user_id: metadata.uid(),
+            group_id: metadata.gid(),
+            mtime: metadata.modified()?.into(),
+            size: metadata.size() as usize,
+            crc32: checksum,
+            link_name: None,
         })
     }
 

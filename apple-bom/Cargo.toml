@@ -20,6 +20,7 @@ name = "lsbom"
 path = "src/lsbom.rs"
 
 [dependencies]
+bitflags = "2.11.1"
 clap = { version = "4.6.1", features = ["derive"] }
 chrono = "0.4.44"
 crc = "3.3.0"
@@ -28,5 +29,5 @@ scroll = { version = "0.13.0", features = ["derive"] }
 simple-file-manifest = "0.11.0"
 thiserror = "2.0.18"
 
-[target.'cfg(target_os = "macos")'.dev-dependencies]
+[dev-dependencies]
 tempfile = "3.27.0"

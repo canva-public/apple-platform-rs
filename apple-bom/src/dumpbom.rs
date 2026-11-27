@@ -4,6 +4,8 @@
 // except according to those terms.
 
 #[allow(unused)]
+mod cksum;
+#[allow(unused)]
 mod error;
 #[allow(unused)]
 mod format;
