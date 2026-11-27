@@ -354,7 +354,7 @@ impl BomBuilder {
 
         let mut vars_index = BomVarsIndex {
             count: 1,
-            vars: vec![BomVar::new(blocks.len() as _, "BomInfo")?],
+            vars: vec![BomVar::new((blocks.len() - 1) as _, "BomInfo")?],
         };
 
         // If we wanted to adhere to the order in Apple's tooling, we would emit
@@ -429,7 +429,7 @@ impl BomBuilder {
         vars_index.count += 1;
         vars_index
             .vars
-            .push(BomVar::new(blocks.len() as _, "Paths")?);
+            .push(BomVar::new((blocks.len() - 1) as _, "Paths")?);
 
         // Determine final set of Paths blocks holding meaningful records.
         let mut paths_blocks = vec![];
@@ -497,7 +497,7 @@ impl BomBuilder {
         vars_index.count += 1;
         vars_index
             .vars
-            .push(BomVar::new(blocks.len() as _, "HLIndex")?);
+            .push(BomVar::new((blocks.len() - 1) as _, "HLIndex")?);
         blocks.push(BomBlock::Paths(BomBlockPaths {
             is_path_info: 1,
             ..Default::default()
@@ -513,7 +513,7 @@ impl BomBuilder {
         vars_index.count += 1;
         vars_index
             .vars
-            .push(BomVar::new(blocks.len() as _, "VIndex")?);
+            .push(BomVar::new((blocks.len() - 1) as _, "VIndex")?);
         blocks.push(BomBlock::Tree(BomBlockTree {
             block_paths_index: blocks.len() as u32 + 1,
             block_size: PATHS_BLOCK_SIZE,
@@ -533,7 +533,7 @@ impl BomBuilder {
         vars_index.count += 1;
         vars_index
             .vars
-            .push(BomVar::new(blocks.len() as _, "Size64")?);
+            .push(BomVar::new((blocks.len() - 1) as _, "Size64")?);
         blocks.push(BomBlock::Paths(BomBlockPaths {
             is_path_info: 1,
             ..Default::default()
