@@ -37,7 +37,6 @@ elliptic-curve = { version = "0.13.8", features = ["arithmetic", "pkcs8"] }
 env_logger = "0.11.10"
 figment = { version = "0.10.19", features = ["env", "toml"] }
 filetime = "0.2.27"
-flate2 = "1.1.9"
 glob = "0.3.3"
 goblin = "0.10.5"
 hex = "0.4.3"
@@ -105,7 +104,10 @@ version = "0.20.0"
 path = "../apple-xar"
 version = "0.20.0"
 
-[dependencies.cpio-archive]
+[target.'cfg(unix)'.dependencies]
+flate2 = "1.1.9"
+
+[target.'cfg(unix)'.dependencies.cpio-archive]
 path = "../cpio-archive"
 version = "0.10.0"
 
@@ -118,6 +120,7 @@ widestring = { version = "1.2.1" }
 windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 
 [dev-dependencies]
+flate2 = "1.1.9"
 indoc = "2.0.7"
 simple-file-manifest = "0.11.0"
 tar = "0.4.46"

@@ -38,6 +38,8 @@ Commands:
           Parse binary Code Signing Requirement data into a human readable string
   print-signature-info
           Print signature information for a filesystem path
+  pkgbuild
+          Equivalent to macOS pkgbuild
   remote-sign
           Create signatures initiated from a remote signing operation
   sign
@@ -109,6 +111,8 @@ Commands:
           Parse binary Code Signing Requirement data into a human readable string
   print-signature-info
           Print signature information for a filesystem path
+  pkgbuild
+          Equivalent to macOS pkgbuild
   remote-sign
           Create signatures initiated from a remote signing operation
   sign

@@ -962,14 +962,25 @@ struct Pkgbuild {
 
 impl CliCommand for Pkgbuild {
     fn run(&self, _context: &Context) -> Result<(), AppleCodesignError> {
-        crate::Pkgbuild {
-            root: self.root.clone(),
-            identifier: self.identifier.clone(),
-            version: self.version.clone(),
-            scripts: self.scripts.clone(),
-            package_output_path: self.package_output_path.clone(),
+        #[cfg(unix)]
+        {
+            crate::Pkgbuild {
+                root: self.root.clone(),
+                identifier: self.identifier.clone(),
+                version: self.version.clone(),
+                scripts: self.scripts.clone(),
+                package_output_path: self.package_output_path.clone(),
+            }
+            .run()
         }
-        .run()
+        #[cfg(not(unix))]
+        {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "pkgbuild requires Unix file metadata",
+            )
+            .into())
+        }
     }
 }
 

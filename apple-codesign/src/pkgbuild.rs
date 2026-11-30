@@ -71,7 +71,6 @@ fn finish_archive(
     Ok(())
 }
 
-#[cfg(unix)]
 fn create_archive(root: &Path, output: &Path, root_owner: bool) -> Result<()> {
     use {
         std::{collections::HashMap, io, os::unix::fs::MetadataExt},
@@ -164,13 +163,4 @@ fn create_archive(root: &Path, output: &Path, root_owner: bool) -> Result<()> {
         }
     }
     finish_archive(archive, bytes_written)
-}
-
-#[cfg(not(unix))]
-fn create_archive(_root: &Path, _output: &Path, _root_owner: bool) -> Result<()> {
-    Err(std::io::Error::new(
-        std::io::ErrorKind::Unsupported,
-        "pkgbuild currently requires Unix file metadata",
-    )
-    .into())
 }

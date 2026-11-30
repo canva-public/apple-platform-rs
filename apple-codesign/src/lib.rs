@@ -151,7 +151,9 @@ pub use notarization::*;
 pub mod plist_der;
 mod policy;
 pub use policy::*;
+#[cfg(unix)]
 pub mod pkgbuild;
+#[cfg(unix)]
 pub use pkgbuild::*;
 mod reader;
 pub use reader::*;

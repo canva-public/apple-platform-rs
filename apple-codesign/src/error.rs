@@ -94,6 +94,7 @@ pub enum AppleCodesignError {
     #[error("Apple flat package error: {0}")]
     FlatPackage(#[from] apple_flat_package::Error),
 
+    #[cfg(unix)]
     #[error("cpio archive error: {0}")]
     Cpio(#[from] cpio_archive::Error),
 
