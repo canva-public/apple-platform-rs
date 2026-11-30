@@ -137,14 +137,19 @@
 
 use {
     crate::{
+        cksum::cksum,
         error::Error,
-        path::{BomPath, BomPathType},
+        path::{BomFileInfo, BomFileTypeData, BomPath, BomPathType},
     },
-    scroll::{IOwrite, Pread, Pwrite, SizeWith},
+    goblin::mach::Mach,
+    scroll::{
+        ctx::{IntoCtx, SizeWith, TryFromCtx, TryIntoCtx},
+        IOwrite, Pread, Pwrite, SizeWith,
+    },
     std::{
         borrow::Cow,
         collections::HashMap,
-        ffi::CStr,
+        ffi::{CStr, CString},
         io::{Cursor, Write},
     },
 };
@@ -402,6 +407,74 @@ impl<'a> scroll::ctx::TryFromCtx<'a, scroll::Endian> for BomBlockBomInfo {
     }
 }
 
+// Taken from <mach/machine.h>, this matches the values we observed in Bom files and aligns with the
+// objects those Bom files referenced.
+pub const CPU_ARCH_ABI64: u32 = 0x0100_0000;
+pub const CPU_TYPE_X86: u32 = 7;
+pub const CPU_TYPE_ARM: u32 = 12;
+
+pub const CPU_TYPE_X86_64: u32 = CPU_TYPE_X86 | CPU_ARCH_ABI64;
+pub const CPU_TYPE_ARM64: u32 = CPU_TYPE_ARM | CPU_ARCH_ABI64;
+
+#[repr(u32)]
+#[derive(Clone, Copy, Default, Debug, Eq, Hash, PartialEq)]
+pub enum BomCpuType {
+    #[default]
+    Generic = 0,
+    X86_64 = CPU_TYPE_X86_64,
+    Arm64 = CPU_TYPE_ARM64,
+}
+
+impl TryFrom<u32> for BomCpuType {
+    type Error = scroll::Error;
+    fn try_from(value: u32) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(BomCpuType::Generic),
+            CPU_TYPE_X86_64 => Ok(BomCpuType::X86_64),
+            CPU_TYPE_ARM64 => Ok(BomCpuType::Arm64),
+            _ => Err(scroll::Error::Custom(format!(
+                "unsupported BOM CPU type: {value:#010x}"
+            ))),
+        }
+    }
+}
+
+impl From<BomCpuType> for u32 {
+    fn from(value: BomCpuType) -> Self {
+        value as u32
+    }
+}
+
+impl IntoCtx<scroll::Endian> for BomCpuType {
+    fn into_ctx(self, this: &mut [u8], ctx: scroll::Endian) {
+        let value = u32::from(self);
+
+        <u32 as scroll::ctx::IntoCtx<scroll::Endian>>::into_ctx(value, this, ctx);
+    }
+}
+
+impl TryIntoCtx<scroll::Endian> for &BomCpuType {
+    type Error = scroll::Error;
+
+    fn try_into_ctx(self, bytes: &mut [u8], endian: scroll::Endian) -> Result<usize, Self::Error> {
+        bytes.pwrite_with(u32::from(*self), 0, endian)
+    }
+}
+
+impl SizeWith<scroll::Endian> for BomCpuType {
+    fn size_with(_: &scroll::Endian) -> usize {
+        4
+    }
+}
+
+impl<'a> TryFromCtx<'a, scroll::Endian> for BomCpuType {
+    type Error = scroll::Error;
+    fn try_from_ctx(from: &'a [u8], ctx: scroll::Endian) -> Result<(Self, usize), Self::Error> {
+        let value = from.pread_with::<u32>(0, ctx)?;
+        Ok((Self::try_from(value)?, 4))
+    }
+}
+
 /// Holds data records stored within [BomBlockBomInfo].
 ///
 /// The fields have something to do with architecture information. But we don't
@@ -409,7 +482,7 @@ impl<'a> scroll::ctx::TryFromCtx<'a, scroll::Endian> for BomBlockBomInfo {
 #[repr(C)]
 #[derive(Clone, Copy, Default, Debug, IOwrite, Pread, Pwrite, SizeWith)]
 pub struct BomInfoEntry {
-    pub a: u32,
+    pub cpu_type: BomCpuType,
     pub b: u32,
     pub c: u32,
     pub d: u32,
@@ -710,6 +783,221 @@ bitflags::bitflags! {
     }
 }
 
+#[derive(Clone, Default, Debug)]
+pub struct FileArchitectureEntry {
+    pub cpu_type: BomCpuType,
+    pub cpu_subtype: u32,
+    pub slice_size: u32,
+    pub slice_checksum: u32,
+}
+
+impl<'a> TryFromCtx<'a, scroll::Endian> for FileArchitectureEntry {
+    type Error = Error;
+    fn try_from_ctx(data: &'a [u8], le: scroll::Endian) -> Result<(Self, usize), Self::Error> {
+        let offset = &mut 0;
+
+        let cpu_type = data.gread_with::<u32>(offset, le)?;
+        let cpu_type: BomCpuType = cpu_type.try_into()?;
+        let cpu_subtype = data.gread_with::<u32>(offset, le)?;
+        let slice_size = data.gread_with::<u32>(offset, le)?;
+        let slice_checksum = data.gread_with::<u32>(offset, le)?;
+
+        Ok((
+            Self {
+                cpu_type,
+                cpu_subtype,
+                slice_size,
+                slice_checksum,
+            },
+            4 * 4,
+        ))
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub enum BinaryKind {
+    #[default]
+    Thin,
+    Fat,
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct FileArchitectureInfo {
+    pub kind: BinaryKind,
+    pub version: u8,
+    pub entries: Vec<FileArchitectureEntry>,
+}
+
+impl FileArchitectureInfo {
+    pub fn write(&self, writer: &mut impl Write) -> Result<(), Error> {
+        let count = self.entries.len() as u32;
+        writer.iowrite_with(self.version, scroll::BE)?;
+        writer.iowrite_with(count, scroll::BE)?;
+
+        for entry in &self.entries {
+            writer.iowrite_with(u32::from(entry.cpu_type), scroll::BE)?;
+            writer.iowrite_with(entry.cpu_subtype, scroll::BE)?;
+            writer.iowrite_with(entry.slice_size, scroll::BE)?;
+            writer.iowrite_with(entry.slice_checksum, scroll::BE)?;
+        }
+        Ok(())
+    }
+
+    pub fn from_bytes(data: &[u8]) -> Result<Option<FileArchitectureInfo>, Error> {
+        // Too small to be Mach-O and goblin returns a Malformed error if we sent a small file
+        if data.len() < 4 {
+            return Ok(None);
+        }
+        let mach_data = match Mach::parse(data) {
+            Ok(x) => x,
+            // Not a Mach-O file
+            Err(goblin::error::Error::BadMagic(_)) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+
+        let (kind, entries) = match mach_data {
+            Mach::Binary(binary) => {
+                let entries = vec![FileArchitectureEntry {
+                    cpu_type: binary.header.cputype.try_into()?,
+                    cpu_subtype: binary.header.cpusubtype,
+                    slice_size: u32::try_from(data.len())
+                        .expect("binary size must be smaller than 4GB"),
+                    slice_checksum: cksum(data)?,
+                }];
+                (BinaryKind::Thin, entries)
+            }
+            Mach::Fat(fat) => {
+                let mut entries = Vec::new();
+                for arch in fat.arches()? {
+                    let start = arch.offset as usize;
+                    let end = start + (arch.size as usize);
+                    let slice = data
+                        .get(start..end)
+                        .expect("mach-o offsets to be valid in data");
+                    entries.push(FileArchitectureEntry {
+                        cpu_type: arch.cputype.try_into()?,
+                        cpu_subtype: arch.cpusubtype,
+                        slice_size: arch.size,
+                        slice_checksum: cksum(slice)?,
+                    })
+                }
+                (BinaryKind::Fat, entries)
+            }
+        };
+        Ok(Some(FileArchitectureInfo {
+            kind,
+            version: 1,
+            entries,
+        }))
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub enum BlockFileTypeData<'a> {
+    #[default]
+    Directory,
+    File {
+        /// CRC32 checksum (see [crate::cksum]).
+        /// Files may not have this set, because Apple allows creating path-only BOMs from a file
+        /// list. Then we don't have a checksum.
+        checksum: Option<u32>,
+
+        /// If the file is an executable (Mach-O binary), this contains details about that file
+        architecture: Option<FileArchitectureInfo>,
+    },
+    Symlink {
+        /// CRC32 checksum (see [crate::cksum])
+        checksum: u32,
+
+        /// Length of link name.
+        ///
+        /// May be non-0 for non-link path records.
+        ///
+        /// Includes NULL terminator.
+        link_name_length: u32,
+
+        /// Link path name.
+        link_name: Cow<'a, CStr>,
+    },
+    Device {
+        device_number: u32,
+    },
+}
+
+impl<'a> From<BomFileTypeData> for BlockFileTypeData<'a> {
+    fn from(type_data: BomFileTypeData) -> Self {
+        match type_data {
+            BomFileTypeData::Directory => Self::Directory,
+            BomFileTypeData::File {
+                crc32,
+                architecture,
+            } => Self::File {
+                checksum: crc32,
+                architecture,
+            },
+            BomFileTypeData::Symlink { crc32, link_name } => {
+                let link_name =
+                    CString::new(link_name.clone()).expect("string should not contain a NUL byte");
+                let link_name_length = link_name.as_bytes_with_nul().len() as u32;
+                let link_name: Cow<'_, CStr> = Cow::Owned(link_name);
+                Self::Symlink {
+                    checksum: crc32,
+                    link_name_length,
+                    link_name,
+                }
+            }
+            BomFileTypeData::Device { device_number } => Self::Device { device_number },
+        }
+    }
+}
+
+#[derive(Clone, Default, Debug)]
+pub struct BlockFileInfo<'a> {
+    /// File mode.
+    pub mode: u16,
+
+    /// UID of owner.
+    pub user: u32,
+
+    /// GID of owner.
+    pub group: u32,
+
+    /// Modified time in seconds since UNIX epoch.
+    pub mtime: u32,
+
+    /// Size in bytes.
+    pub size: u32,
+
+    /// Not entirely sure what this does, we've always seen it as `1`
+    /// An Apple error message when not `1` indicated that this is a version.
+    pub type_specific_version: u8,
+
+    /// Depending on the type in [BomBlockPathRecord::path_type], there's additional data in the
+    /// object.
+    pub type_data: BlockFileTypeData<'a>,
+
+    /// We don't know what this field is, but we've observed it whenever a file info block was
+    /// present, they're always 0.
+    pub unknown_suffix: [u8; 8],
+}
+
+impl From<BomFileInfo> for BlockFileInfo<'_> {
+    fn from(file_info: BomFileInfo) -> Self {
+        Self {
+            mode: file_info.file_mode,
+            user: file_info.user_id,
+            group: file_info.group_id,
+            mtime: u32::try_from(file_info.mtime.timestamp())
+                .expect("timestamp must be within epoch u32 range"),
+            size: file_info.size as u32,
+            // Seems to always be 1
+            type_specific_version: 1,
+            type_data: file_info.type_data.into(),
+            unknown_suffix: [0; 8],
+        }
+    }
+}
+
 /// Block type defining low-level path information.
 ///
 /// This is where most of the metadata defining a BOM path lives.
@@ -729,36 +1017,8 @@ pub struct BomBlockPathRecord<'a> {
     /// See [BomBlockInfoFlags].
     pub flags: u16,
 
-    /// File mode.
-    pub mode: u16,
-
-    /// UID of owner.
-    pub user: u32,
-
-    /// GID of owner.
-    pub group: u32,
-
-    /// Modified time in seconds since UNIX epoch.
-    pub mtime: u32,
-
-    /// Size in bytes.
-    pub size: u32,
-
-    /// Unknown.
-    pub b: u8,
-
-    /// CRC32 checksum or device type.
-    pub checksum_or_type: u32,
-
-    /// Length of link name.
-    ///
-    /// May be non-0 for non-link path records.
-    ///
-    /// Includes NULL terminator.
-    pub link_name_length: u32,
-
-    /// Link path name.
-    pub link_name: Option<Cow<'a, CStr>>,
+    /// If [BomBlockInfoFlags::STAT] is set
+    pub file_info: Option<BlockFileInfo<'a>>,
 }
 
 impl<'a> BomBlockPathRecord<'a> {
@@ -767,16 +1027,43 @@ impl<'a> BomBlockPathRecord<'a> {
         writer.iowrite_with(self.path_type, scroll::BE)?;
         writer.iowrite_with(self.version, scroll::BE)?;
         writer.iowrite_with(self.flags, scroll::BE)?;
-        writer.iowrite_with(self.mode, scroll::BE)?;
-        writer.iowrite_with(self.user, scroll::BE)?;
-        writer.iowrite_with(self.group, scroll::BE)?;
-        writer.iowrite_with(self.mtime, scroll::BE)?;
-        writer.iowrite_with(self.size, scroll::BE)?;
-        writer.iowrite_with(self.b, scroll::BE)?;
-        writer.iowrite_with(self.checksum_or_type, scroll::BE)?;
-        writer.iowrite_with(self.link_name_length, scroll::BE)?;
-        if let Some(link_name) = &self.link_name {
-            writer.write_all(link_name.to_bytes_with_nul())?;
+        if let Some(file_info) = &self.file_info {
+            writer.iowrite_with(file_info.mode, scroll::BE)?;
+            writer.iowrite_with(file_info.user, scroll::BE)?;
+            writer.iowrite_with(file_info.group, scroll::BE)?;
+            writer.iowrite_with(file_info.mtime, scroll::BE)?;
+            writer.iowrite_with(file_info.size, scroll::BE)?;
+            writer.iowrite_with(file_info.type_specific_version, scroll::BE)?;
+            match file_info.type_data {
+                // No further data
+                BlockFileTypeData::Directory => (),
+                BlockFileTypeData::File {
+                    checksum,
+                    ref architecture,
+                } => {
+                    if let Some(checksum) = checksum {
+                        writer.iowrite_with(checksum, scroll::BE)?;
+                    }
+                    if let Some(architecture) = architecture {
+                        architecture.write(writer)?;
+                    }
+                }
+                BlockFileTypeData::Symlink {
+                    checksum,
+                    link_name_length: target_name_length,
+                    link_name: ref target,
+                } => {
+                    writer.iowrite_with(checksum, scroll::BE)?;
+                    writer.iowrite_with(target_name_length, scroll::BE)?;
+                    writer.write_all(target.to_bytes_with_nul())?;
+                }
+                BlockFileTypeData::Device { device_number } => {
+                    writer.iowrite_with(device_number, scroll::BE)?;
+                }
+            }
+
+            // Not sure what this is, but it's always there when Apple writes this data
+            writer.write_all(&file_info.unknown_suffix)?;
         }
 
         Ok(())
@@ -784,41 +1071,52 @@ impl<'a> BomBlockPathRecord<'a> {
 
     /// Obtain the link name of this record, if present.
     pub fn string_link_name(&self) -> Option<String> {
-        self.link_name
-            .as_ref()
-            .map(|s| s.to_string_lossy().to_string())
+        let file_info = self.file_info.as_ref()?;
+        if let BlockFileTypeData::Symlink { ref link_name, .. } = file_info.type_data {
+            Some(link_name.to_string_lossy().to_string())
+        } else {
+            None
+        }
     }
 }
 
 impl<'a> From<&BomPath> for BomBlockPathRecord<'a> {
     fn from(bp: &BomPath) -> Self {
-        let flags: BomBlockInfoFlags = match bp.path_type() {
-            BomPathType::Directory => BomBlockInfoFlags::ALLDATA,
-            BomPathType::File => {
-                let mut flags = BomBlockInfoFlags::STAT;
-                if bp.crc32.is_some() {
+        let mut flags = BomBlockInfoFlags::empty();
+
+        let file_info: Option<BlockFileInfo> = bp.file_info.clone().map(Into::into);
+        if let Some(file_info) = &file_info {
+            flags |= BomBlockInfoFlags::STAT;
+
+            match file_info.type_data {
+                BlockFileTypeData::File {
+                    checksum,
+                    ref architecture,
+                } => {
+                    if checksum.is_some() {
+                        flags |= BomBlockInfoFlags::CKSUMS;
+                    }
+                    if let Some(architecture) = architecture {
+                        flags |= BomBlockInfoFlags::ARCH;
+                        let kind_bits = match architecture.kind {
+                            BinaryKind::Thin => 0x1000,
+                            BinaryKind::Fat => 0x2000,
+                        };
+                        flags |= BomBlockInfoFlags::from_bits_retain(kind_bits);
+                    }
+                }
+                BlockFileTypeData::Symlink { .. } => {
                     flags |= BomBlockInfoFlags::CKSUMS;
                 }
-                flags
+                _ => {}
             }
-            _ => todo!("Not implemented"),
-        };
+        }
 
         BomBlockPathRecord {
             path_type: bp.path_type.into(),
             version: 1,
             flags: flags.bits(),
-            mode: bp.file_mode,
-            user: bp.user_id,
-            group: bp.group_id,
-            mtime: u32::try_from(bp.mtime.timestamp())
-                .expect("timestamp must be within epoch u32 range"),
-            size: bp.size as u32,
-            // Seems to always be 1
-            b: 1,
-            checksum_or_type: bp.crc32.unwrap_or(0),
-            link_name_length: 0,
-            link_name: None,
+            file_info,
         }
     }
 }
@@ -829,23 +1127,101 @@ impl<'a> scroll::ctx::TryFromCtx<'a, scroll::Endian> for BomBlockPathRecord<'a> 
     fn try_from_ctx(data: &'a [u8], le: scroll::Endian) -> Result<(Self, usize), Self::Error> {
         let offset = &mut 0;
 
-        let path_type = data.gread_with(offset, le)?;
-        let a = data.gread_with(offset, le)?;
-        let architecture = data.gread_with(offset, le)?;
-        let mode = data.gread_with(offset, le)?;
-        let user = data.gread_with(offset, le)?;
-        let group = data.gread_with(offset, le)?;
-        let mtime = data.gread_with(offset, le)?;
-        let size = data.gread_with(offset, le)?;
-        let b = data.gread_with(offset, le)?;
-        let checksum_or_type = data.gread_with(offset, le)?;
-        let link_name_length = data.gread_with(offset, le)?;
+        let path_type: u8 = data.gread_with(offset, le)?;
+        let version = data.gread_with(offset, le)?;
+        let flags = data.gread_with(offset, le)?;
 
-        let link_name = if path_type == BomPathType::Link.into() && link_name_length > 0 {
-            let link_name_data = &data[*offset..*offset + link_name_length as usize];
-            Some(Cow::from(
-                CStr::from_bytes_with_nul(link_name_data).map_err(|_| Error::BadVariableString)?,
-            ))
+        let file_info = if flags & BomBlockInfoFlags::STAT.bits() != 0 {
+            let mode = data.gread_with(offset, le)?;
+            let user = data.gread_with(offset, le)?;
+            let group = data.gread_with(offset, le)?;
+            let mtime = data.gread_with(offset, le)?;
+            let size = data.gread_with(offset, le)?;
+            let type_specific_version = data.gread_with(offset, le)?;
+
+            let type_data = match path_type.into() {
+                BomPathType::Directory => BlockFileTypeData::Directory,
+                BomPathType::File => {
+                    let checksum = if flags & BomBlockInfoFlags::CKSUMS.bits() != 0 {
+                        let checksum: u32 = data.gread_with(offset, le)?;
+                        Some(checksum)
+                    } else {
+                        None
+                    };
+
+                    let binary_kind = ((flags & 0xf000) >> 12) as u8;
+                    let binary_kind = match binary_kind {
+                        0 => None,
+                        1 => Some(BinaryKind::Thin),
+                        2 => Some(BinaryKind::Fat),
+                        v => {
+                            return Err(Error::Scroll(scroll::Error::Custom(format!(
+                                "invalid binary_kind {v}"
+                            ))))
+                        }
+                    };
+                    let architecture = match binary_kind {
+                        None => None,
+                        Some(kind) => {
+                            let version = data.gread_with(offset, le)?;
+                            let count = data.gread_with::<u32>(offset, le)?;
+
+                            let mut entries = Vec::with_capacity(count as usize);
+                            for _ in 0..count {
+                                entries.push(data.gread_with::<FileArchitectureEntry>(offset, le)?);
+                            }
+                            let architecture = FileArchitectureInfo {
+                                kind,
+                                version,
+                                entries,
+                            };
+                            Some(architecture)
+                        }
+                    };
+
+                    BlockFileTypeData::File {
+                        checksum,
+                        architecture,
+                    }
+                }
+                BomPathType::Link => {
+                    let checksum = data.gread_with(offset, le)?;
+                    let link_name_length: u32 = data.gread_with(offset, le)?;
+                    let link_name_data = &data[*offset..*offset + link_name_length as usize];
+                    *offset += link_name_length as usize;
+                    let link_name = Cow::from(
+                        CStr::from_bytes_with_nul(link_name_data)
+                            .map_err(|_| Error::BadVariableString)?,
+                    );
+                    BlockFileTypeData::Symlink {
+                        checksum,
+                        link_name_length,
+                        link_name,
+                    }
+                }
+                BomPathType::Dev => {
+                    let device_number = data.gread_with(offset, le)?;
+                    BlockFileTypeData::Device { device_number }
+                }
+                BomPathType::Other(value) => {
+                    return Err(Error::Scroll(scroll::Error::Custom(format!(
+                        "unsupported BOM object type: {value}"
+                    ))));
+                }
+            };
+
+            let unknown_suffix = data.gread_with::<[u8; 8]>(offset, le)?;
+
+            Some(BlockFileInfo {
+                mode,
+                user,
+                group,
+                mtime,
+                size,
+                type_specific_version,
+                type_data,
+                unknown_suffix,
+            })
         } else {
             None
         };
@@ -853,17 +1229,9 @@ impl<'a> scroll::ctx::TryFromCtx<'a, scroll::Endian> for BomBlockPathRecord<'a> 
         Ok((
             Self {
                 path_type,
-                version: a,
-                flags: architecture,
-                mode,
-                user,
-                group,
-                mtime,
-                size,
-                b,
-                checksum_or_type,
-                link_name_length,
-                link_name,
+                version,
+                flags,
+                file_info,
             },
             *offset,
         ))

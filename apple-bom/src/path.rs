@@ -9,7 +9,10 @@
 use {crate::cksum::cksum, std::os::unix::fs::MetadataExt, std::path::Path};
 
 use {
-    crate::error::Error,
+    crate::{
+        error::Error,
+        format::{BlockFileInfo, BlockFileTypeData, FileArchitectureInfo},
+    },
     chrono::{DateTime, TimeZone, Utc},
     simple_file_manifest::{
         S_IRGRP, S_IROTH, S_IRUSR, S_IWGRP, S_IWOTH, S_IWUSR, S_IXGRP, S_IXOTH, S_IXUSR,
@@ -60,6 +63,80 @@ impl From<BomPathType> for u8 {
     }
 }
 
+#[derive(Clone, Debug)]
+pub enum BomFileTypeData {
+    Directory,
+    File {
+        crc32: Option<u32>,
+        architecture: Option<FileArchitectureInfo>,
+    },
+    Symlink {
+        crc32: u32,
+        link_name: String,
+    },
+    Device {
+        device_number: u32,
+    },
+}
+
+impl<'a> From<BlockFileTypeData<'a>> for BomFileTypeData {
+    fn from(value: BlockFileTypeData) -> Self {
+        match value {
+            BlockFileTypeData::Directory => Self::Directory,
+            BlockFileTypeData::File {
+                checksum,
+                architecture,
+            } => Self::File {
+                crc32: checksum,
+                architecture,
+            },
+            BlockFileTypeData::Symlink {
+                checksum,
+                link_name_length: _,
+                link_name,
+            } => {
+                let link_name = link_name
+                    .to_str()
+                    .expect("valid UTF-8 Symlink target")
+                    .to_string();
+                Self::Symlink {
+                    crc32: checksum,
+                    link_name,
+                }
+            }
+            BlockFileTypeData::Device { device_number } => Self::Device { device_number },
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct BomFileInfo {
+    pub(crate) file_mode: u16,
+    pub(crate) user_id: u32,
+    pub(crate) group_id: u32,
+    pub(crate) mtime: DateTime<Utc>,
+    pub(crate) size: usize,
+    pub(crate) type_data: BomFileTypeData,
+}
+
+impl<'a> TryFrom<&BlockFileInfo<'a>> for BomFileInfo {
+    type Error = Error;
+    fn try_from(file_info: &BlockFileInfo) -> Result<Self, Self::Error> {
+        let mtime = Utc
+            .timestamp_opt(file_info.mtime as _, 0)
+            .single()
+            .ok_or(Error::BadTime)?;
+        Ok(BomFileInfo {
+            file_mode: file_info.mode,
+            user_id: file_info.user,
+            group_id: file_info.group,
+            mtime,
+            size: file_info.size as _,
+            type_data: file_info.type_data.clone().into(),
+        })
+    }
+}
+
 /// Represents a full path in a BOM.
 ///
 /// This is a higher-level data structure with a Rust friendly API. It has
@@ -71,14 +148,7 @@ pub struct BomPath {
 
     /// The full path.
     pub(crate) path: String,
-
-    pub(crate) file_mode: u16,
-    pub(crate) user_id: u32,
-    pub(crate) group_id: u32,
-    pub(crate) mtime: DateTime<Utc>,
-    pub(crate) size: usize,
-    pub(crate) crc32: Option<u32>,
-    pub(crate) link_name: Option<String>,
+    pub(crate) file_info: Option<BomFileInfo>,
 }
 
 impl BomPath {
@@ -87,28 +157,18 @@ impl BomPath {
         path: String,
         record: &crate::format::BomBlockPathRecord,
     ) -> Result<Self, Error> {
-        let mtime = Utc
-            .timestamp_opt(record.mtime as _, 0)
-            .single()
-            .ok_or(Error::BadTime)?;
+        let file_info: Option<BomFileInfo> = if let Some(file_info) = &record.file_info {
+            Some(file_info.try_into()?)
+        } else {
+            None
+        };
 
         let path_type = BomPathType::from(record.path_type);
-
-        let crc32 = match path_type {
-            BomPathType::File | BomPathType::Link => Some(record.checksum_or_type),
-            BomPathType::Directory | BomPathType::Dev | BomPathType::Other(_) => None,
-        };
 
         Ok(Self {
             path_type,
             path,
-            file_mode: record.mode,
-            user_id: record.user,
-            group_id: record.group,
-            mtime,
-            size: record.size as _,
-            crc32,
-            link_name: record.string_link_name(),
+            file_info,
         })
     }
 
@@ -116,8 +176,8 @@ impl BomPath {
     pub fn from_filesystem(path: &Path, relative_to: &Path) -> Result<BomPath, Error> {
         let metadata = std::fs::symlink_metadata(path)?;
         let ft = metadata.file_type();
-        let (path_type, checksum) = if ft.is_dir() {
-            (BomPathType::Directory, None)
+        let (path_type, type_data) = if ft.is_dir() {
+            (BomPathType::Directory, BomFileTypeData::Directory)
         } else if ft.is_symlink() {
             todo!("Symlink not implemented");
             // (BomPathType::Link, ?)
@@ -128,8 +188,14 @@ impl BomPath {
                 "'{}' should be regular file",
                 path.to_string_lossy()
             );
-            let reader = std::fs::File::open(path)?;
-            (BomPathType::File, Some(cksum(reader)?))
+            let data = std::fs::read(path)?;
+            (
+                BomPathType::File,
+                BomFileTypeData::File {
+                    crc32: Some(cksum(data.as_slice())?),
+                    architecture: FileArchitectureInfo::from_bytes(data.as_slice())?,
+                },
+            )
         };
 
         let relative = path.strip_prefix(relative_to).map_err(|_| {
@@ -156,13 +222,14 @@ impl BomPath {
         Ok(BomPath {
             path_type: path_type,
             path: bom_path,
-            file_mode: metadata.mode() as u16,
-            user_id: metadata.uid(),
-            group_id: metadata.gid(),
-            mtime: metadata.modified()?.into(),
-            size: metadata.size() as usize,
-            crc32: checksum,
-            link_name: None,
+            file_info: Some(BomFileInfo {
+                file_mode: metadata.mode() as u16,
+                user_id: metadata.uid(),
+                group_id: metadata.gid(),
+                mtime: metadata.modified()?.into(),
+                size: metadata.size() as usize,
+                type_data,
+            }),
         })
     }
 
@@ -178,13 +245,14 @@ impl BomPath {
 
     /// File mode bitfield.
     pub fn file_mode(&self) -> u16 {
-        self.file_mode
+        self.file_info.as_ref().expect("stat must be set").file_mode
     }
 
     /// Set the file mode to an explicit value.
     pub fn set_file_mode(&mut self, mode: u16) -> u16 {
-        let old = self.file_mode;
-        self.file_mode = mode;
+        let stat = self.file_info.as_mut().expect("stat must be set");
+        let old = stat.file_mode;
+        stat.file_mode = mode;
         old
     }
 
@@ -202,47 +270,47 @@ impl BomPath {
             BomPathType::Other(_) => '?',
         });
 
-        mode.push(if self.file_mode as u32 & S_IRUSR != 0 {
+        mode.push(if self.file_mode() as u32 & S_IRUSR != 0 {
             'r'
         } else {
             '-'
         });
-        mode.push(if self.file_mode as u32 & S_IWUSR != 0 {
+        mode.push(if self.file_mode() as u32 & S_IWUSR != 0 {
             'w'
         } else {
             '-'
         });
-        mode.push(if self.file_mode as u32 & S_IXUSR != 0 {
+        mode.push(if self.file_mode() as u32 & S_IXUSR != 0 {
             'x'
         } else {
             '-'
         });
-        mode.push(if self.file_mode as u32 & S_IRGRP != 0 {
+        mode.push(if self.file_mode() as u32 & S_IRGRP != 0 {
             'r'
         } else {
             '-'
         });
-        mode.push(if self.file_mode as u32 & S_IWGRP != 0 {
+        mode.push(if self.file_mode() as u32 & S_IWGRP != 0 {
             'w'
         } else {
             '-'
         });
-        mode.push(if self.file_mode as u32 & S_IXGRP != 0 {
+        mode.push(if self.file_mode() as u32 & S_IXGRP != 0 {
             'x'
         } else {
             '-'
         });
-        mode.push(if self.file_mode as u32 & S_IROTH != 0 {
+        mode.push(if self.file_mode() as u32 & S_IROTH != 0 {
             'r'
         } else {
             '-'
         });
-        mode.push(if self.file_mode as u32 & S_IWOTH != 0 {
+        mode.push(if self.file_mode() as u32 & S_IWOTH != 0 {
             'w'
         } else {
             '-'
         });
-        mode.push(if self.file_mode as u32 & S_IXOTH != 0 {
+        mode.push(if self.file_mode() as u32 & S_IXOTH != 0 {
             'x'
         } else {
             '-'
@@ -253,49 +321,53 @@ impl BomPath {
 
     /// Numeric user identifier (UID) that owns this path.
     pub fn user_id(&self) -> u32 {
-        self.user_id
+        self.file_info.as_ref().expect("stat must be set").user_id
     }
 
     /// Set the user identifier (UID) that owns this path.
     pub fn set_user_id(&mut self, uid: u32) -> u32 {
-        let old = self.user_id;
-        self.user_id = uid;
+        let stat = self.file_info.as_mut().expect("stat must be set");
+        let old = stat.user_id;
+        stat.user_id = uid;
         old
     }
 
     /// Numeric group identifier (GID) that owns this path.
     pub fn group_id(&self) -> u32 {
-        self.group_id
+        self.file_info.as_ref().expect("stat must be set").group_id
     }
 
     /// Set the group identifier (GID) that owns this path.
     pub fn set_group_id(&mut self, gid: u32) -> u32 {
-        let old = self.user_id;
-        self.group_id = gid;
+        let stat = self.file_info.as_mut().expect("stat must be set");
+        let old = stat.user_id;
+        stat.group_id = gid;
         old
     }
 
     /// Modified time of this path.
-    pub fn modified_time(&self) -> &DateTime<Utc> {
-        &self.mtime
+    pub fn modified_time(&self) -> DateTime<Utc> {
+        self.file_info.as_ref().expect("stat must be set").mtime
     }
 
     /// Set the modified time of this path.
     pub fn set_modified_time(&mut self, mtime: DateTime<Utc>) -> DateTime<Utc> {
-        let old = self.mtime;
-        self.mtime = mtime;
+        let stat = self.file_info.as_mut().expect("stat must be set");
+        let old = stat.mtime;
+        stat.mtime = mtime;
         old
     }
 
     /// Size of path in bytes.
     pub fn size(&self) -> usize {
-        self.size
+        self.file_info.as_ref().expect("stat must be set").size
     }
 
     /// Set the size of this path.
     pub fn set_size(&mut self, size: usize) -> usize {
-        let old = self.size;
-        self.size = size;
+        let stat = self.file_info.as_mut().expect("stat must be set");
+        let old = stat.size;
+        stat.size = size;
         old
     }
 
@@ -303,24 +375,42 @@ impl BomPath {
     ///
     /// Should only be set for files and links.
     pub fn crc32(&self) -> Option<u32> {
-        self.crc32
+        match self.file_info.as_ref()?.type_data {
+            BomFileTypeData::File { crc32, .. } => crc32,
+            BomFileTypeData::Symlink { crc32, .. } => Some(crc32),
+            _ => None,
+        }
     }
 
     /// Set the CRC32 of this path.
     pub fn set_crc32(&mut self, value: Option<u32>) -> Option<u32> {
-        let old = self.crc32;
-        self.crc32 = value;
-        old
+        match &mut self.file_info.as_mut()?.type_data {
+            BomFileTypeData::File { crc32, .. } => {
+                let old = *crc32;
+                *crc32 = value;
+                old
+            }
+            BomFileTypeData::Symlink { crc32, .. } => {
+                let value = value?;
+                let old = *crc32;
+                *crc32 = value;
+                Some(old)
+            }
+            _ => None,
+        }
     }
 
     /// The path that this link refers to.
     pub fn link_name(&self) -> Option<&str> {
-        self.link_name.as_deref()
+        match self.file_info.as_ref()?.type_data {
+            BomFileTypeData::Symlink { ref link_name, .. } => Some(link_name),
+            _ => None,
+        }
     }
 
     /// The path that this link refers to, as a [CString].
     pub fn link_name_cstring(&self) -> Option<CString> {
-        if let Some(link_name) = &self.link_name {
+        if let Some(link_name) = self.link_name() {
             let mut data = Vec::<u8>::with_capacity(link_name.len() + 1);
             data.extend(link_name.as_bytes());
             Some(CString::new(data).expect("should be valid C string"))
@@ -331,8 +421,11 @@ impl BomPath {
 
     /// Set the link name for this path.
     pub fn set_link_name(&mut self, value: Option<String>) -> Option<String> {
-        let old = self.link_name.clone();
-        self.link_name = value;
-        old
+        let value = value?;
+
+        match &mut self.file_info.as_mut()?.type_data {
+            BomFileTypeData::Symlink { link_name, .. } => Some(std::mem::replace(link_name, value)),
+            _ => None,
+        }
     }
 }

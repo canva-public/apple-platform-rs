@@ -3,13 +3,22 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+#[allow(unused)]
+mod cksum;
+#[allow(unused)]
+mod error;
+#[allow(unused)]
+mod format;
+#[allow(unused)]
+mod path;
+
 use {
-    apple_bom::{BomPathType, Error, ParsedBom},
+    crate::{format::ParsedBom, path::BomPathType},
     clap::Parser,
     std::path::PathBuf,
 };
 
-type BomResult<T> = Result<T, Error>;
+type BomResult<T> = Result<T, error::Error>;
 
 #[derive(Parser)]
 #[command(name = "lsbom")]
@@ -26,21 +35,21 @@ fn lsbom(bom_data: &[u8]) -> BomResult<String> {
         .into_iter()
         .map(|p| {
             let path = p.path();
-            let file_mode = p.file_mode();
-            let uid = p.user_id();
-            let gid = p.group_id();
-            let mut output = format!("{path}\t{file_mode:o}\t{uid}/{gid}");
+            let mut output = format!("{path}");
+            if let Some(ref file_info) = p.file_info {
+                let file_mode = file_info.file_mode;
+                let uid = file_info.user_id;
+                let gid = file_info.group_id;
+                output = format!("{output}\t{file_mode:o}\t{uid}/{gid}");
 
-            match p.path_type() {
-                BomPathType::File | BomPathType::Link => {
-                    let size = p.size();
-                    output = format!("{output}\t{size}");
-                }
-                _ => {}
-            };
-
-            if let Some(checksum) = p.crc32() {
-                output = format!("{output}\t{checksum}");
+                match p.path_type() {
+                    BomPathType::File | BomPathType::Link => {
+                        let size = file_info.size;
+                        let checksum = p.crc32().unwrap_or(0);
+                        output = format!("{output}\t{size}\t{checksum}");
+                    }
+                    _ => {}
+                };
             }
 
             if let Some(link_name) = p.link_name() {
