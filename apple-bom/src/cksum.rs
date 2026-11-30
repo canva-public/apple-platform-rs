@@ -1,8 +1,4 @@
-pub fn cksum(reader: impl std::io::Read) -> std::io::Result<u32> {
-    Ok(cksum_with_size(reader)?.0)
-}
-
-pub(crate) fn cksum_with_size(mut reader: impl std::io::Read) -> std::io::Result<(u32, usize)> {
+pub fn cksum(mut reader: impl std::io::Read) -> std::io::Result<u32> {
     let crc_cksum = crc::Crc::<u32>::new(&crc::CRC_32_CKSUM);
     let mut digest = crc_cksum.digest();
     let mut buffer = [0u8; 32768];
@@ -18,13 +14,12 @@ pub(crate) fn cksum_with_size(mut reader: impl std::io::Read) -> std::io::Result
     }
 
     // cksum appends the file size least significant byte first
-    let file_size = total_size;
     while total_size != 0 {
         digest.update(&[(total_size & 0xff) as u8]);
         total_size >>= 8;
     }
 
-    Ok((digest.finalize(), file_size))
+    Ok(digest.finalize())
 }
 
 #[cfg(test)]

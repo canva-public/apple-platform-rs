@@ -8,7 +8,7 @@
 
 use {
     crate::{
-        cksum::{cksum, cksum_with_size},
+        cksum::cksum,
         error::Error,
         format::{
             BomBlock, BomBlockBomInfo, BomBlockFile, BomBlockPathInfoIndex, BomBlockPathRecord,
@@ -135,11 +135,12 @@ impl BomBuilder {
         validate_bom_path(&bom_path)?;
         let path = path.as_ref();
 
-        let (crc32, file_size) = cksum_with_size(std::fs::File::open(path)?)?;
+        let metadata = std::fs::symlink_metadata(path)?;
+        let crc32 = cksum(std::fs::File::open(path)?)?;
 
         let mut path = self.default_file_path();
         path.path = bom_path.clone();
-        path.size = file_size;
+        path.size = metadata.len() as usize;
         path.crc32 = Some(crc32);
 
         self.paths.insert(bom_path.clone(), path);
