@@ -231,6 +231,11 @@ impl BomBlocksIndex {
             writer.iowrite_with(*entry, scroll::BE)?;
         }
 
+        // After the blocks comes another array which we currently don't support. Like with blocks,
+        // there's a u32 count and then an array of entries. By setting zero, we indicate that
+        // there's no entries. We don't yet know what this array is for.
+        writer.iowrite_with(0 as u32, scroll::BE)?;
+
         Ok(())
     }
 
@@ -299,7 +304,7 @@ impl BomVar {
 
         Ok(Self {
             block_index,
-            name_length: name.len() as u8 + 1,
+            name_length: name.len() as u8,
             name,
         })
     }
@@ -309,7 +314,6 @@ impl BomVar {
         writer.iowrite_with(self.block_index, scroll::BE)?;
         writer.iowrite_with(self.name_length, scroll::BE)?;
         writer.write_all(self.name.as_bytes())?;
-        writer.write_all(b"\0")?;
 
         Ok(())
     }
