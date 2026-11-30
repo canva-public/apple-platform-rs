@@ -225,7 +225,7 @@ impl BomBuilder {
         let mut records = Vec::with_capacity(self.paths.len() + 1);
 
         // First loop allocates IDs for each path
-        for (index_path, _) in &self.paths {
+        for index_path in self.paths.keys() {
             path_to_path_id.insert(index_path.to_string(), path_to_path_id.len() as u32 + 1);
         }
 
@@ -300,13 +300,13 @@ impl BomBuilder {
                         for entry in architecture.entries.iter() {
                             let total_entry =
                                 architecture_entries.entry(entry.cpu_type).or_insert(0u32);
-                            *total_entry = *total_entry + entry.slice_size;
+                            *total_entry += entry.slice_size;
                         }
                     } else {
                         let entry = architecture_entries
                             .entry(BomCpuType::Generic)
                             .or_insert(0u32);
-                        *entry = *entry + file_info.size;
+                        *entry += file_info.size;
                     }
                 }
             }
@@ -449,8 +449,8 @@ impl BomBuilder {
                 // By setting these fields at the leaf nodes, it's possible to find the
                 // first/leftmost child and then walk the tree sequentially left-to-right by
                 // following the next block. No need to walk up the tree again.
-                next_paths_block_index: next_block as u32,
-                previous_paths_block_index: previous_block as u32,
+                next_paths_block_index: next_block,
+                previous_paths_block_index: previous_block,
                 paths: paths.to_vec(),
             }));
             level.push(Subtree {
@@ -522,9 +522,9 @@ impl BomBuilder {
                     // final one, where the file_index is 0, see above on maximum_key_block_id).
                     // As a result, we reduce the count by 1, but write the full paths array below.
                     count: (paths.len() - 1) as u16,
-                    next_paths_block_index: next_block as u32,
-                    previous_paths_block_index: previous_block as u32,
-                    paths: paths,
+                    next_paths_block_index: next_block,
+                    previous_paths_block_index: previous_block,
+                    paths,
                 }));
                 parents.push(Subtree {
                     block_id,
