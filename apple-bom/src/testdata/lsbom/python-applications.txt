@@ -1,0 +1,54 @@
+.	40755	0/0
+./._Python 3.9	40755	0/0	0	0
+./Python 3.9	40755	0/0
+./Python 3.9/._Icon	100644	0/0	0	0
+./Python 3.9/Icon	100644	0/0	0	4294967295
+./Python 3.9/IDLE.app	40755	0/0
+./Python 3.9/IDLE.app/Contents	40755	0/0
+./Python 3.9/IDLE.app/Contents/_CodeSignature	40755	0/0
+./Python 3.9/IDLE.app/Contents/_CodeSignature/CodeDirectory	100640	0/0	199	1769620318
+./Python 3.9/IDLE.app/Contents/_CodeSignature/CodeEntitlements	100640	0/0	476	853524182
+./Python 3.9/IDLE.app/Contents/_CodeSignature/CodeRequirements	100640	0/0	344	2662130397
+./Python 3.9/IDLE.app/Contents/_CodeSignature/CodeRequirements-1	100640	0/0	271	2316251800
+./Python 3.9/IDLE.app/Contents/_CodeSignature/CodeResources	100640	0/0	3620	1185065434
+./Python 3.9/IDLE.app/Contents/_CodeSignature/CodeSignature	100640	0/0	8998	3597841817
+./Python 3.9/IDLE.app/Contents/Info.plist	100644	0/0	1631	2251233981
+./Python 3.9/IDLE.app/Contents/MacOS	40755	0/0
+./Python 3.9/IDLE.app/Contents/MacOS/IDLE	100755	0/0	813	3045013699
+./Python 3.9/IDLE.app/Contents/MacOS/Python	120755	0/0	92	3776735147	/Library/Frameworks/Python.framework/Versions/3.9/Resources/Python.app/Contents/MacOS/Python
+./Python 3.9/IDLE.app/Contents/PkgInfo	100644	0/0	8	742937289
+./Python 3.9/IDLE.app/Contents/Resources	40755	0/0
+./Python 3.9/IDLE.app/Contents/Resources/IDLE.icns	100644	0/0	53456	1676915271
+./Python 3.9/IDLE.app/Contents/Resources/idlemain.py	100644	0/0	2801	3924280804
+./Python 3.9/IDLE.app/Contents/Resources/PythonCompiled.icns	100644	0/0	60777	2300794713
+./Python 3.9/IDLE.app/Contents/Resources/PythonSource.icns	100644	0/0	54522	1605650459
+./Python 3.9/Install Certificates.command	100755	0/0	1418	2373684717
+./Python 3.9/License.rtf	100644	0/0	15119	366503802
+./Python 3.9/Python Launcher.app	40755	0/0
+./Python 3.9/Python Launcher.app/Contents	40755	0/0
+./Python 3.9/Python Launcher.app/Contents/_CodeSignature	40755	0/0
+./Python 3.9/Python Launcher.app/Contents/_CodeSignature/CodeResources	100640	0/0	8126	718785335
+./Python 3.9/Python Launcher.app/Contents/Info.plist	100644	0/0	1855	3652137623
+./Python 3.9/Python Launcher.app/Contents/MacOS	40755	0/0
+./Python 3.9/Python Launcher.app/Contents/MacOS/Python Launcher	100755	0/0	210912	2323004274
+./Python 3.9/Python Launcher.app/Contents/Resources	40755	0/0
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj	40755	0/0
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/Credits.rtf	100644	0/0	544	2582965433
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/MainMenu.nib	40755	0/0
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/MainMenu.nib/classes.nib	100644	0/0	297	3929009805
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/MainMenu.nib/info.nib	100644	0/0	527	2652228536
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/MainMenu.nib/objects.nib	100644	0/0	5016	3152542539
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/MyDocument.nib	40755	0/0
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/MyDocument.nib/classes.nib	100644	0/0	857	1022464688
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/MyDocument.nib/info.nib	100644	0/0	451	2013172693
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/MyDocument.nib/objects.nib	100644	0/0	4845	808520384
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/PreferenceWindow.nib	40755	0/0
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/PreferenceWindow.nib/classes.nib	100644	0/0	869	1695897023
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/PreferenceWindow.nib/info.nib	100644	0/0	453	3016189450
+./Python 3.9/Python Launcher.app/Contents/Resources/English.lproj/PreferenceWindow.nib/objects.nib	100644	0/0	5882	1153404818
+./Python 3.9/Python Launcher.app/Contents/Resources/factorySettings.plist	100644	0/0	2698	2402219958
+./Python 3.9/Python Launcher.app/Contents/Resources/PythonCompiled.icns	100644	0/0	60777	2300794713
+./Python 3.9/Python Launcher.app/Contents/Resources/PythonLauncher.icns	100644	0/0	42658	1569698686
+./Python 3.9/Python Launcher.app/Contents/Resources/PythonSource.icns	100644	0/0	54522	1605650459
+./Python 3.9/ReadMe.rtf	100644	0/0	5968	2956629572
+./Python 3.9/Update Shell Profile.command	100755	0/0	2970	2816924576
