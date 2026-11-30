@@ -676,6 +676,40 @@ impl BomBlockPathInfoIndex {
     }
 }
 
+bitflags::bitflags! {
+    /// Flags on each individual file block that describe what further data to expect on the record
+    /// currently being read.
+    ///
+    /// If all flags are empty, then the path has no additional metadata.
+    ///
+    /// Flags are in the order of appearance in the block. So `STAT` comes first, then `CKSUMS`.
+    ///
+    /// The names are extracted from Apple's Bom framework by running the following command:
+    /// ```sh
+    /// xcrun dyld_info -section __TEXT __const  /System/Library/PrivateFrameworks/Bom.framework/Bom | grep -EA 1 '^_B_'
+    /// ```
+    #[derive(Default)]
+    pub struct BomBlockInfoFlags: u16 {
+        /// Indicates an 18 byte stat section (the `mode`, `user`, `group`, `mtime` and `size`
+        /// fields of [BomBlockPathRecord]).
+        const STAT       = 0x0001;
+        /// Indicates a checksum field is present
+        const CKSUMS     = 0x0002;
+        /// Unknown
+        const ARCH       = 0x0004;
+        /// Unknown
+        const FINDER     = 0x0008;
+        /// Set on directories even though they only have stat data.
+        const ALLDATA    = 0x000f;
+        /// Unknown
+        const OPAQUEDATA = 0x0010;
+
+        // The source may set any bits
+        // https://docs.rs/bitflags/latest/bitflags/#externally-defined-flags
+        const _ = !0;
+    }
+}
+
 /// Block type defining low-level path information.
 ///
 /// This is where most of the metadata defining a BOM path lives.
@@ -688,12 +722,12 @@ pub struct BomBlockPathRecord<'a> {
     pub path_type: u8,
 
     /// Unknown.
-    pub a: u8,
+    pub version: u8,
 
-    /// File architecture.
+    /// Flags.
     ///
-    /// Probably corresponds to value in Mach-O header.
-    pub architecture: u16,
+    /// See [BomBlockInfoFlags].
+    pub flags: u16,
 
     /// File mode.
     pub mode: u16,
@@ -731,8 +765,8 @@ impl<'a> BomBlockPathRecord<'a> {
     /// Write this data structure to a writer.
     pub fn write(&self, writer: &mut impl Write) -> Result<(), Error> {
         writer.iowrite_with(self.path_type, scroll::BE)?;
-        writer.iowrite_with(self.a, scroll::BE)?;
-        writer.iowrite_with(self.architecture, scroll::BE)?;
+        writer.iowrite_with(self.version, scroll::BE)?;
+        writer.iowrite_with(self.flags, scroll::BE)?;
         writer.iowrite_with(self.mode, scroll::BE)?;
         writer.iowrite_with(self.user, scroll::BE)?;
         writer.iowrite_with(self.group, scroll::BE)?;
@@ -753,6 +787,39 @@ impl<'a> BomBlockPathRecord<'a> {
         self.link_name
             .as_ref()
             .map(|s| s.to_string_lossy().to_string())
+    }
+}
+
+impl<'a> From<&BomPath> for BomBlockPathRecord<'a> {
+    fn from(bp: &BomPath) -> Self {
+        let flags: BomBlockInfoFlags = match bp.path_type() {
+            BomPathType::Directory => BomBlockInfoFlags::ALLDATA,
+            BomPathType::File => {
+                let mut flags = BomBlockInfoFlags::STAT;
+                if bp.crc32.is_some() {
+                    flags |= BomBlockInfoFlags::CKSUMS;
+                }
+                flags
+            }
+            _ => todo!("Not implemented"),
+        };
+
+        BomBlockPathRecord {
+            path_type: bp.path_type.into(),
+            version: 1,
+            flags: flags.bits(),
+            mode: bp.file_mode,
+            user: bp.user_id,
+            group: bp.group_id,
+            mtime: u32::try_from(bp.mtime.timestamp())
+                .expect("timestamp must be within epoch u32 range"),
+            size: bp.size as u32,
+            // Seems to always be 1
+            b: 1,
+            checksum_or_type: bp.crc32.unwrap_or(0),
+            link_name_length: 0,
+            link_name: None,
+        }
     }
 }
 
@@ -786,8 +853,8 @@ impl<'a> scroll::ctx::TryFromCtx<'a, scroll::Endian> for BomBlockPathRecord<'a> 
         Ok((
             Self {
                 path_type,
-                a,
-                architecture,
+                version: a,
+                flags: architecture,
                 mode,
                 user,
                 group,

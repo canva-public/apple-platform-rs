@@ -6,6 +6,9 @@
 // option. This file may not be copied, modified, or distributed
 // except according to those terms.
 
+#[cfg(unix)]
+use std::fs::read_dir;
+
 use {
     crate::{
         cksum::cksum,
@@ -148,6 +151,37 @@ impl BomBuilder {
         Ok(self.paths.get_mut(&bom_path).unwrap())
     }
 
+    #[cfg(unix)]
+    pub fn add_directory(&mut self, root: impl AsRef<Path>) -> Result<(), Error> {
+        let root = root.as_ref();
+        if !root.is_dir() {
+            return Err(Error::CliBadArgs(format!(
+                "Path '{}' is not a directory",
+                root.to_string_lossy()
+            )));
+        }
+        self.add_directory_recursive(root, root)
+    }
+
+    #[cfg(unix)]
+    fn add_directory_recursive(&mut self, directory: &Path, root: &Path) -> Result<(), Error> {
+        // Add entry for this directory itself
+        let bom_path = BomPath::from_filesystem(directory, root)?;
+        self.paths.insert(bom_path.path().to_string(), bom_path);
+
+        for entry in read_dir(directory)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                self.add_directory_recursive(&entry.path(), root)?;
+                // Directory adds itself at start of function, skip rest of loop
+                continue;
+            }
+            let bom_path = BomPath::from_filesystem(&entry.path(), root)?;
+            self.paths.insert(bom_path.path().to_string(), bom_path);
+        }
+        Ok(())
+    }
+
     /// Add a file to this BOM with content specified from a slice.
     ///
     /// A mutable reference to the just-added entry is returned to allow
@@ -178,119 +212,54 @@ impl BomBuilder {
         let mut path_to_path_id = HashMap::with_capacity(self.paths.len() + 1);
         let mut records = Vec::with_capacity(self.paths.len() + 1);
 
-        // Root directory is special.
-        path_to_path_id.insert(".".to_string(), 1u32);
-
-        let path_record = BomBlockPathRecord {
-            path_type: BomPathType::Directory.into(),
-            a: 1,
-            architecture: 1,
-            mode: 0,
-            user: 0,
-            group: 0,
-            mtime: 0,
-            size: 0,
-            b: 1,
-            checksum_or_type: 0,
-            link_name_length: 0,
-            link_name: None,
-        };
-        let file = BomBlockFile {
-            parent_path_id: 0,
-            name: Cow::from(CString::new(b".".to_vec()).expect("string is null terminated")),
-        };
-
-        records.push((1u32, path_record, file));
+        // First loop allocates IDs for each path
+        for (index_path, _) in &self.paths {
+            path_to_path_id.insert(index_path.to_string(), path_to_path_id.len() as u32 + 1);
+        }
 
         for (index_path, entry) in &self.paths {
-            // We need to emit parent paths before the file itself. So split
-            // on directory separator and iterate on all parent paths.
-            let path_parts = index_path.split('/').collect::<Vec<_>>();
-
-            for i in 1..path_parts.len() {
-                let parent_parts = &path_parts[0..i];
-                let path = format!("./{}", &parent_parts.join("/"));
-
-                // Already emitted it. Nothing to do here.
-                if path_to_path_id.contains_key(&path) {
-                    continue;
-                }
-
-                let path_id = path_to_path_id.len() as u32 + 1;
-
-                let parent_path = &path[0..path.rfind('/').expect("path should always have /")];
-                let parent_path_id = *path_to_path_id
-                    .get(parent_path)
-                    .expect("parent path should always be present");
-
-                let path_record = BomBlockPathRecord {
-                    path_type: BomPathType::Directory.into(),
-                    a: 1,
-                    architecture: 15,
-                    mode: self.default_mode_dir,
-                    user: self.default_uid,
-                    group: self.default_gid,
-                    mtime: self.default_mtime.timestamp() as u32,
-                    size: 0,
-                    b: 1,
-                    checksum_or_type: 0,
-                    link_name_length: 0,
-                    link_name: None,
-                };
-
-                let mut path_cstring = Vec::<u8>::with_capacity(path.len());
-                path_cstring.extend(path.as_bytes());
-                let path_cstring =
-                    CString::new(path_cstring).expect("C string should be well formed");
-
+            // Special handling for root directory
+            if index_path == "." {
+                let path_record: BomBlockPathRecord = entry.into();
                 let file = BomBlockFile {
-                    parent_path_id,
-                    name: Cow::from(path_cstring),
+                    parent_path_id: 0,
+                    name: Cow::from(
+                        CString::new(b".".to_vec()).expect("string is null terminated"),
+                    ),
                 };
 
-                path_to_path_id.insert(path, path_id);
-                records.push((path_id, path_record, file));
+                let root_id = *path_to_path_id
+                    .get(index_path)
+                    .expect("root path should always be present");
+
+                records.push((root_id, path_record, file));
+                continue;
             }
 
-            // Now handle the file entry itself.
-            let path = format!("./{index_path}");
-            let parent_path = &path[0..path.rfind('/').expect("/ should appear in path")];
+            let (parent_path, basename) = index_path
+                .rsplit_once("/")
+                .unwrap_or((".", index_path.as_str()));
+
             let parent_path_id = *path_to_path_id
                 .get(parent_path)
-                .expect("parent path should be present");
-            let path_id = path_to_path_id.len() as u32 + 1;
+                .expect("parent path should always be present");
 
-            let mut path_cstring = Vec::<u8>::with_capacity(path.len() + 1);
-            path_cstring.extend(path.as_bytes());
-            let path_cstring = CString::new(path_cstring).expect("should be valid C string");
-
-            let path_record = BomBlockPathRecord {
-                path_type: entry.path_type().into(),
-                a: 1,
-                architecture: 15,
-                mode: entry.file_mode(),
-                user: entry.user_id(),
-                group: entry.group_id(),
-                mtime: entry.modified_time().timestamp() as _,
-                size: entry.size() as _,
-                b: 1,
-                checksum_or_type: entry.crc32().unwrap_or(0),
-                link_name_length: if let Some(link_name) = entry.link_name() {
-                    link_name.len() as u32 + 1
-                } else {
-                    0
-                },
-                link_name: entry.link_name_cstring().map(Cow::from),
-            };
+            let path_id = *path_to_path_id
+                .get(index_path)
+                .expect("index path should always be present");
 
             let file = BomBlockFile {
                 parent_path_id,
-                name: Cow::from(path_cstring),
+                name: Cow::from(CString::new(basename).expect("string is null terminated")),
             };
-
-            path_to_path_id.insert(path, path_id);
+            let path_record: BomBlockPathRecord = entry.into();
             records.push((path_id, path_record, file));
         }
+
+        records.sort_by(|(_, _, left), (_, _, right)| {
+            (left.parent_path_id, left.name.to_bytes())
+                .cmp(&(right.parent_path_id, right.name.to_bytes()))
+        });
 
         // We now have all our paths assembled. It is now time to produce the blocks.
         let mut blocks = vec![];
@@ -397,8 +366,145 @@ impl BomBuilder {
         // Paths blocks.
         const PATHS_BLOCK_SIZE: u32 = 4096;
 
+        // A tree node has a 12 byte header with an 8 byte vector, so based on the block size we can
+        // calculate how many elements we can fit into a single tree node.
+        const MAX_TREE_CHILD_NODES: usize = ((PATHS_BLOCK_SIZE - 12) / 8) as usize;
+
+        // Build the tree from the bottom up, starting with leaf nodes
+        let leaf_count = paths_entries.len().div_ceil(MAX_TREE_CHILD_NODES).max(1);
+
+        // When building our tree, we need to know what child nodes to store in, so at each level,
+        // we keep metadata about nodes we inserted as blocks already. The next level up can then
+        // build its own blocks out of these values and then store its own Subtree data.
+        struct Subtree {
+            // The ID of the block we inserted (the node itself)
+            block_id: u32,
+            // A direct pointer at the largest file name block this tree stores.
+            maximum_key_block_id: u32,
+        }
+        // level holds all elements we inserted at the current level. Initially this will keep track
+        // of the leaf nodes we inserted.
+        let mut level: Vec<Subtree> = Vec::with_capacity(leaf_count);
+
+        for index in 0..leaf_count {
+            let start = index * MAX_TREE_CHILD_NODES;
+            let end = (start + MAX_TREE_CHILD_NODES).min(paths_entries.len());
+            let paths = &paths_entries[start..end];
+
+            // We haven't inserted this block yet, so it's ID is the current size of the blocks
+            // array.
+            let block_id = blocks.len() as u32;
+
+            // The previous block got the previous ID, but if it's the first node, it has no
+            // previous block
+            let previous_block = if index == 0 { 0 } else { block_id - 1 };
+            // Same for next block
+            let next_block = if index == leaf_count - 1 {
+                0
+            } else {
+                block_id + 1
+            };
+
+            // This is the largest file name reference this block holds. Used for tree searching
+            let maximum_key_block_id = paths.last().map(|entry| entry.file_index).unwrap_or(0);
+
+            blocks.push(BomBlock::Paths(BomBlockPaths {
+                is_path_info: 1,
+                count: paths.len() as u16,
+                // By setting these fields at the leaf nodes, it's possible to find the
+                // first/leftmost child and then walk the tree sequentially left-to-right by
+                // following the next block. No need to walk up the tree again.
+                next_paths_block_index: next_block as u32,
+                previous_paths_block_index: previous_block as u32,
+                paths: paths.to_vec(),
+            }));
+            level.push(Subtree {
+                block_id,
+                maximum_key_block_id,
+            });
+        }
+
+        // Now we walk up the tree, building nodes that hold their children, starting with leaf
+        // nodes we created above
+
+        // As long as the last level we built ended up with more than one node, we still haven't
+        // reached a root node yet (a single node pointing to the entire tree).
+        while level.len() > 1 {
+            // At each level, we find out how many nodes we're going to need for it based on the
+            // nodes stored at the last level and the maximum nodes we can hold.
+            let parent_node_count = level.len().div_ceil(MAX_TREE_CHILD_NODES);
+
+            // This is going to be our new "level" when we're done (the parent level)
+            let mut parents: Vec<Subtree> = Vec::with_capacity(parent_node_count);
+
+            for index in 0..parent_node_count {
+                let start = index * MAX_TREE_CHILD_NODES;
+                let end = (start + MAX_TREE_CHILD_NODES).min(level.len());
+                let children = &level[start..end];
+
+                // We definitely have at least one child (or it's an error)
+                // The maximum_key_block_id here is always non-zero as we only set it to zero for
+                // BomPathsEntry as explained below.
+                let maximum_key_block_id = children.last().unwrap().maximum_key_block_id;
+
+                let paths: Vec<BomPathsEntry> = children
+                    .iter()
+                    .enumerate()
+                    .map(|(index, child)| {
+                        // This is a reference to another BomBlockPaths block, i.e. not a leaf. The
+                        // fields have a different meaning.
+                        BomPathsEntry {
+                            // This is the child block ID
+                            block_index: child.block_id,
+                            // This is a block ID for the largest child in the entire subtree, i.e.
+                            // it points directly at last path in sorting order for this subtree. Used
+                            // to search the tree efficiently.
+                            // The value is 0 for the last child (at least that's what Apple does)
+                            file_index: if index + 1 == children.len() {
+                                0
+                            } else {
+                                child.maximum_key_block_id
+                            },
+                        }
+                    })
+                    .collect();
+
+                let block_id = blocks.len() as u32;
+
+                // The previous block got the previous ID, but if it's the first node, it has no
+                // previous block
+                let previous_block = if index == 0 { 0 } else { block_id - 1 };
+                // Same for next block
+                let next_block = if index == parent_node_count - 1 {
+                    0
+                } else {
+                    block_id + 1
+                };
+
+                blocks.push(BomBlock::Paths(BomBlockPaths {
+                    is_path_info: 0,
+                    // This looks a bit odd, but Apple always expects at least one element (the
+                    // final one, where the file_index is 0, see above on maximum_key_block_id).
+                    // As a result, we reduce the count by 1, but write the full paths array below.
+                    count: (paths.len() - 1) as u16,
+                    next_paths_block_index: next_block as u32,
+                    previous_paths_block_index: previous_block as u32,
+                    paths: paths,
+                }));
+                parents.push(Subtree {
+                    block_id,
+                    maximum_key_block_id,
+                });
+            }
+
+            // If we only inserted one parent, we just found our root node and the loop will stop
+            level = parents;
+        }
+
+        let root_node_block_id = level.first().unwrap().block_id;
+
         blocks.push(BomBlock::Tree(BomBlockTree {
-            block_paths_index: blocks.len() as u32 + 1,
+            block_paths_index: root_node_block_id,
             block_size: PATHS_BLOCK_SIZE,
             path_count: paths_entries.len() as u32,
             ..Default::default()
@@ -407,61 +513,6 @@ impl BomBuilder {
         vars_index
             .vars
             .push(BomVar::new((blocks.len() - 1) as _, "Paths")?);
-
-        // Determine final set of Paths blocks holding meaningful records.
-        let mut paths_blocks = vec![];
-        let mut paths_block = BomBlockPaths {
-            is_path_info: 1,
-            ..Default::default()
-        };
-        for path_entry in paths_entries {
-            paths_block.count += 1;
-            paths_block.paths.push(path_entry);
-
-            let remaining_bytes = PATHS_BLOCK_SIZE - 12 - 8 * paths_block.count as u32;
-
-            // Running out of room. Flush block.
-            if remaining_bytes < 16 {
-                paths_blocks.push(paths_block.clone());
-                paths_block = BomBlockPaths {
-                    is_path_info: 1,
-                    ..Default::default()
-                };
-            }
-        }
-
-        if paths_block.count > 0 || paths_blocks.is_empty() {
-            paths_blocks.push(paths_block);
-        }
-
-        // 1st Paths block is a pointer to meaningful one.
-        blocks.push(BomBlock::Paths(BomBlockPaths {
-            is_path_info: 0,
-            count: 1,
-            paths: vec![BomPathsEntry {
-                block_index: blocks.len() as u32 + 1,
-                file_index: if let Some(entry) = paths_blocks[0].paths.first() {
-                    entry.file_index
-                } else {
-                    0
-                },
-            }],
-            ..Default::default()
-        }));
-
-        for (i, paths) in paths_blocks.iter().enumerate() {
-            blocks.push(BomBlock::Paths(BomBlockPaths {
-                is_path_info: paths.is_path_info,
-                count: paths.count,
-                next_paths_block_index: if i == paths_blocks.len() - 1 {
-                    0
-                } else {
-                    blocks.len() as u32 + 2
-                },
-                previous_paths_block_index: if i == 0 { 0 } else { blocks.len() as u32 },
-                paths: paths.paths.clone(),
-            }));
-        }
 
         // Add records for other variables.
 
@@ -590,5 +641,38 @@ impl BomBuilder {
         writer.write_all(&blocks_index_data)?;
 
         Ok(writer.into_inner())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::BomBuilder;
+    use crate::{Error, ParsedBom};
+    use std::fs;
+
+    #[test]
+    fn list_paths_in_tree() -> Result<(), Error> {
+        // Make enough files to require a tree so we can confirm we can still find all the files.
+        const FILE_COUNT: usize = 600;
+        let temp = tempfile::tempdir()?;
+        let root = temp.path().join("root");
+        let nested = root.join("nested");
+        fs::create_dir_all(&nested)?;
+        for index in 0..FILE_COUNT {
+            fs::write(nested.join(format!("file-{index:03}")), b"abc")?;
+        }
+
+        let mut builder = BomBuilder::default();
+        builder.add_directory(&root)?;
+        let bytes = builder.build_bom()?;
+        let paths = ParsedBom::parse(&bytes)?.paths()?;
+        assert_eq!(paths.len(), FILE_COUNT + 2);
+        assert_eq!(paths[0].path(), ".");
+        assert_eq!(paths[1].path(), "./nested");
+        for (index, path) in paths[2..].iter().enumerate() {
+            assert_eq!(path.path(), format!("./nested/file-{index:03}"));
+        }
+
+        Ok(())
     }
 }
