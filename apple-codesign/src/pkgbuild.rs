@@ -1,5 +1,10 @@
 use {
     crate::error::Result,
+    apple_bom::ParsedBom,
+    apple_flat_package::{
+        package_info::{InstallScript, Payload, Script, Scripts},
+        PackageInfo,
+    },
     std::{
         fs::{self, File},
         path::{Path, PathBuf},
@@ -21,7 +26,7 @@ impl Pkgbuild {
         self.create_payload(build_dir.path())?;
         self.create_scripts(build_dir.path())?;
         self.create_package_info(build_dir.path())?;
-        // TODO: Populate PackageInfo, then assemble package_output_path as XAR.
+        // TODO: Assemble package_output_path as XAR.
         // Until then, keep successful builds for inspection.
         let build_dir = build_dir.keep();
         println!("Package build files: {}", build_dir.display());
@@ -49,8 +54,82 @@ impl Pkgbuild {
     }
 
     fn create_package_info(&self, build_dir: &Path) -> Result<()> {
-        File::create(build_dir.join("PackageInfo"))?;
+        let bom_path = build_dir.join("Bom");
+        let payload = Some(self.get_payload(&bom_path)?);
+        let scripts = self.get_scripts()?;
+        let info = PackageInfo {
+            auth: "root".to_string(),
+            format_version: 2,
+            generator_version: Some(format!("rcodesign-{}", env!("CARGO_PKG_VERSION"))),
+            identifier: self.identifier.clone(),
+            overwrite_permissions: Some(true),
+            relocatable: Some(false),
+            version: self.version.clone(),
+            payload,
+            scripts,
+            ..Default::default()
+        };
+        let info_writer = File::create(build_dir.join("PackageInfo"))?;
+        info.write_xml(info_writer)?;
         Ok(())
+    }
+
+    fn get_payload(&self, bom_path: &Path) -> Result<Payload> {
+        let bom_data = fs::read(bom_path)?;
+        let bom = ParsedBom::parse(&bom_data)?;
+        let paths = bom.paths()?;
+        let number_of_files = paths.len() as u64;
+
+        // Apple seems to round each file's size up to the nearest 512 byte block, so a file with one
+        // byte counts as 512 bytes. But 513 counts as 1024. So for each file we count the number of
+        // 512 byte blocks, rounding up. Then we divide the final result by 2, producing kBytes.
+        // This should just be an estimate of install size, but if Apple tooling has issues with it,
+        // we might need to make it more accurate.
+        let blocks = paths
+            .iter()
+            .map(|path| match path.path_type() {
+                apple_bom::BomPathType::Directory | apple_bom::BomPathType::File => {
+                    path.size().div_ceil(512)
+                }
+                _ => 0,
+            })
+            .sum::<usize>() as u64;
+        let install_kbytes = blocks.div_ceil(2);
+
+        Ok(Payload {
+            number_of_files,
+            install_kbytes,
+        })
+    }
+
+    fn get_scripts(&self) -> Result<Scripts> {
+        let mut scripts = Scripts::default();
+        let scripts_dir = match self.scripts {
+            None => return Ok(scripts),
+            Some(ref s) => s,
+        };
+
+        for entry in fs::read_dir(scripts_dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                match &entry.file_name().to_str() {
+                    Some("preinstall") => {
+                        scripts.scripts.push(Script::PreInstall(InstallScript {
+                            file: "./preinstall".to_string(),
+                            ..Default::default()
+                        }));
+                    }
+                    Some("postinstall") => {
+                        scripts.scripts.push(Script::PostInstall(InstallScript {
+                            file: "./postinstall".to_string(),
+                            ..Default::default()
+                        }));
+                    }
+                    _ => continue,
+                }
+            }
+        }
+        Ok(scripts)
     }
 }
 

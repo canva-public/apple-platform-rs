@@ -17,6 +17,7 @@ scroll = { version = "0.13.0", features = ["derive"] }
 serde-xml-rs = "0.8.2"
 serde = { version = "1.0.228", features = ["derive"] }
 thiserror = "2.0.18"
+xml = "=1.2.1"
 
 [dependencies.apple-xar]
 path = "../apple-xar"
