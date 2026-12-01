@@ -318,6 +318,7 @@ dependencies = [
  "base64",
  "bcder",
  "bzip2",
+ "chrono",
  "cryptographic-message-syntax",
  "digest 0.10.7",
  "flate2",

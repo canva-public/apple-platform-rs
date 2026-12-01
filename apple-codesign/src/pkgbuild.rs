@@ -26,10 +26,8 @@ impl Pkgbuild {
         self.create_payload(build_dir.path())?;
         self.create_scripts(build_dir.path())?;
         self.create_package_info(build_dir.path())?;
-        // TODO: Assemble package_output_path as XAR.
-        // Until then, keep successful builds for inspection.
-        let build_dir = build_dir.keep();
-        println!("Package build files: {}", build_dir.display());
+        self.create_pkg(build_dir.path())?;
+        println!("Package written: {}", self.package_output_path.display());
         Ok(())
     }
 
@@ -39,6 +37,26 @@ impl Pkgbuild {
         // Match the ownership normalization used when creating Payload.
         bom.set_ownership(0, 0);
         fs::write(build_dir.join("Bom"), bom.build_bom()?)?;
+        Ok(())
+    }
+
+    fn create_pkg(&self, build_dir: &Path) -> Result<()> {
+        use {
+            apple_xar::writer::{XarCompression, XarWriter},
+            std::io::{BufWriter, Write},
+        };
+
+        let mut archive = XarWriter::new();
+        for name in ["Bom", "PackageInfo"] {
+            archive.add_file_with_compression(name, build_dir.join(name), XarCompression::Zlib)?;
+        }
+        archive.add_file("Payload", build_dir.join("Payload"))?;
+        if self.scripts.is_some() {
+            archive.add_file("Scripts", build_dir.join("Scripts"))?;
+        }
+        let mut output = BufWriter::new(File::create(&self.package_output_path)?);
+        archive.finish(&mut output)?;
+        output.flush()?;
         Ok(())
     }
 
