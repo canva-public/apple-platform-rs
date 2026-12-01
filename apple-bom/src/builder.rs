@@ -317,7 +317,7 @@ impl BomBuilder {
             .map(|(cpu_type, total)| BomInfoEntry {
                 cpu_type,
                 b: 0,
-                c: total,
+                size: total,
                 d: 0,
             })
             .collect();

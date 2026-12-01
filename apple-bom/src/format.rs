@@ -484,7 +484,11 @@ impl<'a> TryFromCtx<'a, scroll::Endian> for BomCpuType {
 pub struct BomInfoEntry {
     pub cpu_type: BomCpuType,
     pub b: u32,
-    pub c: u32,
+    /// The size of data for this particular type. When generic, it's just the file size, but for
+    /// CPU architecture, a single Mach-O binary can store multiple architectures in one file. In
+    /// that case, the size is just the slice of data that corresponds to that architecture (so
+    /// partial binary size).
+    pub size: u32,
     pub d: u32,
 }
 
