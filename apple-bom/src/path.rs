@@ -220,7 +220,7 @@ impl BomPath {
         };
 
         Ok(BomPath {
-            path_type: path_type,
+            path_type,
             path: bom_path,
             file_info: Some(BomFileInfo {
                 file_mode: metadata.mode() as u16,

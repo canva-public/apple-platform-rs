@@ -239,7 +239,7 @@ impl BomBlocksIndex {
         // After the blocks comes another array which we currently don't support. Like with blocks,
         // there's a u32 count and then an array of entries. By setting zero, we indicate that
         // there's no entries. We don't yet know what this array is for.
-        writer.iowrite_with(0 as u32, scroll::BE)?;
+        writer.iowrite_with(0_u32, scroll::BE)?;
 
         Ok(())
     }

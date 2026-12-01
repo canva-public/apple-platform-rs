@@ -35,7 +35,7 @@ fn lsbom(bom_data: &[u8]) -> BomResult<String> {
         .into_iter()
         .map(|p| {
             let path = p.path();
-            let mut output = format!("{path}");
+            let mut output = path.to_string();
             if let Some(ref file_info) = p.file_info {
                 let file_mode = file_info.file_mode;
                 let uid = file_info.user_id;
