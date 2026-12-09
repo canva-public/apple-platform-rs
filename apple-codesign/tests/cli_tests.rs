@@ -181,6 +181,8 @@ fn download_coreutils_artifact(
 
             let archive_name = archive
                 .file_names()
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
                 .find(|f| f.ends_with(multicall_filename))
                 .ok_or_else(|| anyhow!("could not find multicall binary in zip file"))?
                 .to_string();
