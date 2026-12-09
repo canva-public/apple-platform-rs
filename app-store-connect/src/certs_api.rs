@@ -6,9 +6,9 @@
 
 use crate::{AppStoreConnectClient, Result};
 use base64::{engine::general_purpose::STANDARD as STANDARD_ENGINE, Engine};
-use rand::rngs::OsRng;
+use getrandom::SysRng;
 use rsa::pkcs8::{EncodePrivateKey, LineEnding};
-use rsa::RsaPrivateKey;
+use rsa::PrivateKey;
 use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::io::Write;
@@ -16,7 +16,7 @@ use std::path::Path;
 use x509_certificate::{InMemorySigningKeyPair, X509CertificateBuilder};
 
 pub fn generate_signing_certificate(api_key: &Path, ty: CertificateType, pem: &Path) -> Result<()> {
-    let secret = RsaPrivateKey::new(&mut OsRng, 2048)?;
+    let secret = PrivateKey::new(&mut SysRng, 2048)?;
     let key = InMemorySigningKeyPair::from_pkcs8_der(secret.to_pkcs8_der()?.as_bytes())?;
     let mut builder = X509CertificateBuilder::default();
     builder
